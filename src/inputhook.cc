@@ -78,8 +78,12 @@ bool IsKeyPressed(int vk) {
 }
 
 void InstallInputHooks() {
-  keyboard_hook = SetWindowsHookEx(WH_KEYBOARD, KeyboardProc, hInstance,
+  // A thread hook in this process must not name a module: with version.dll,
+  // Windows starts refusing the hooks with ERROR_MOD_NOT_FOUND after ~30 copies
+  // of the DLL have run in one sign-in, killing all gestures and key mapping.
+  // https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw
+  keyboard_hook = SetWindowsHookEx(WH_KEYBOARD, KeyboardProc, nullptr,
                                    GetCurrentThreadId());
   mouse_hook =
-      SetWindowsHookEx(WH_MOUSE, MouseProc, hInstance, GetCurrentThreadId());
+      SetWindowsHookEx(WH_MOUSE, MouseProc, nullptr, GetCurrentThreadId());
 }
