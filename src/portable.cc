@@ -4,6 +4,8 @@
 
 #include <shellapi.h>
 
+#include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,44 +56,6 @@ void TrimTrailingWhitespace(std::wstring& text) {
   }
 }
 
-std::vector<std::wstring> ParseConfiguredArgs(std::wstring_view args) {
-  std::vector<std::wstring> result;
-  while (true) {
-    auto arg_start = args.find(L"--");
-    if (arg_start == std::wstring_view::npos) {
-      break;
-    }
-    args.remove_prefix(arg_start);
-    auto arg_end = args.find(L" --", 1);
-    if (arg_end == std::wstring_view::npos) {
-      result.emplace_back(args);
-      break;
-    } else {
-      result.emplace_back(args.substr(0, arg_end));
-      args.remove_prefix(arg_end + 1);
-    }
-  }
-  return result;
-}
-
-// Split command line to extract `--single-argument` suffix if present.
-std::pair<std::wstring, std::wstring> SplitSingleArgumentSwitch(
-    const std::wstring& command_line) {
-  constexpr std::wstring_view kSingleArgument = L"--single-argument";
-  const auto single_argument_pos =
-      FindStandaloneSwitch(command_line, kSingleArgument);
-
-  if (single_argument_pos == std::wstring_view::npos) {
-    return {command_line, L""};
-  }
-
-  std::wstring prefix = command_line.substr(0, single_argument_pos);
-  std::wstring suffix = command_line.substr(single_argument_pos);
-  TrimTrailingWhitespace(prefix);
-
-  return {std::move(prefix), std::move(suffix)};
-}
-
 // Parse command line string into argument vector, skipping the executable name.
 std::vector<std::wstring> ParseCommandLineArgs(const std::wstring& command_line,
                                                size_t reserve_extra = 15) {
@@ -117,6 +81,63 @@ std::vector<std::wstring> ParseCommandLineArgs(const std::wstring& command_line,
   LocalFree(argv);
 
   return args;
+}
+
+// Splits `args` at each switch, so that a value can hold spaces with or without
+// quotation marks around it or the whole switch. The marks aren't part of the
+// argument, as on a command line.
+std::vector<std::wstring> ParseConfiguredArgs(std::wstring_view args) {
+  std::vector<std::wstring> result;
+  const auto is_switch = [args](size_t pos) {
+    return args.substr(pos).starts_with(L"--") ||
+           args.substr(pos).starts_with(L"\"--");
+  };
+  auto start = args.find(L"--");
+  if (start != std::wstring_view::npos && start > 0 &&
+      args[start - 1] == L'"') {
+    --start;
+  }
+  while (start != std::wstring_view::npos) {
+    bool quoted = false;
+    size_t backslashes = 0;
+    auto end = start;
+    while (end < args.size() &&
+           (quoted || args[end] != L' ' || !is_switch(end + 1))) {
+      // An odd number of backslashes makes the mark part of the text.
+      if (args[end] == L'"' && backslashes % 2 == 0) {
+        quoted = !quoted;
+      }
+      backslashes = args[end] == L'\\' ? backslashes + 1 : 0;
+      ++end;
+    }
+    std::wstring arg(args.substr(start, end - start));
+    TrimTrailingWhitespace(arg);
+    if (arg.contains(L'"')) {
+      arg = ParseCommandLineArgs(L"chrome.exe " + arg) |
+            std::views::join_with(L' ') | std::ranges::to<std::wstring>();
+    }
+    result.push_back(std::move(arg));
+    start = end == args.size() ? std::wstring_view::npos : end + 1;
+  }
+  return result;
+}
+
+// Split command line to extract `--single-argument` suffix if present.
+std::pair<std::wstring, std::wstring> SplitSingleArgumentSwitch(
+    const std::wstring& command_line) {
+  constexpr std::wstring_view kSingleArgument = L"--single-argument";
+  const auto single_argument_pos =
+      FindStandaloneSwitch(command_line, kSingleArgument);
+
+  if (single_argument_pos == std::wstring_view::npos) {
+    return {command_line, L""};
+  }
+
+  std::wstring prefix = command_line.substr(0, single_argument_pos);
+  std::wstring suffix = command_line.substr(single_argument_pos);
+  TrimTrailingWhitespace(prefix);
+
+  return {std::move(prefix), std::move(suffix)};
 }
 
 // Separate arguments before and after the `--` sentinel.

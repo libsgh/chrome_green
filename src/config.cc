@@ -2,15 +2,51 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "utils.h"
 
 // Defined in update.cc; AddDebugLog() no-ops while this is false.
 extern bool g_enable_debug_log;
+
+namespace {
+
+std::wstring_view TrimSpaces(std::wstring_view text) {
+  const auto begin = text.find_first_not_of(L" \t");
+  return begin == std::wstring_view::npos
+             ? std::wstring_view{}
+             : text.substr(begin, text.find_last_not_of(L" \t") - begin + 1);
+}
+
+std::vector<std::pair<std::wstring, std::wstring>> GetIniSection(
+    const wchar_t* section) {
+  // The most that Windows returns.
+  std::vector<wchar_t> buffer(32767);
+  ::GetPrivateProfileSectionW(section, buffer.data(),
+                              static_cast<DWORD>(buffer.size()),
+                              GetIniPath().c_str());
+  std::vector<std::pair<std::wstring, std::wstring>> entries;
+  for (const wchar_t* line = buffer.data(); *line; line += wcslen(line) + 1) {
+    const std::wstring_view entry(line);
+    const auto equals = entry.find(L'=');
+    if (equals == std::wstring_view::npos) {
+      continue;
+    }
+    const std::wstring_view key = TrimSpaces(entry.substr(0, equals));
+    if (!key.empty()) {
+      entries.emplace_back(key, TrimSpaces(entry.substr(equals + 1)));
+    }
+  }
+  return entries;
+}
+
+}  // namespace
 
 Config& Config::Instance() {
   static Config instance;
@@ -27,7 +63,7 @@ void Config::LoadConfig() {
   EnsureIniExists();
 
   // general
-  command_line_ = GetIniString(L"general", L"command_line", L"");
+  command_line_ = LoadCommandLine();
   launch_on_startup_ = GetIniString(L"general", L"launch_on_startup", L"");
   launch_on_exit_ = GetIniString(L"general", L"launch_on_exit", L"");
   user_data_dir_raw_ = GetIniString(L"general", L"data_dir", L"%app%\\..\\Data");
@@ -205,6 +241,28 @@ void Config::LoadConfig() {
   // Upgrade migration: move legacy data locations into the current
   // ChromeGreenData subdir (idempotent — no-op once migrated).
   MigrateLegacyCgData();
+}
+
+// `GetPrivateProfileString` drops a quotation mark from each end of the value,
+// also when they belong to two switches, so take the value as it is written.
+std::wstring Config::LoadCommandLine() {
+  const auto entries = GetIniSection(L"general");
+  const auto entry = std::ranges::find_if(entries, [](const auto& candidate) {
+    return ::_wcsicmp(candidate.first.c_str(), L"command_line") == 0;
+  });
+  if (entry == entries.end()) {
+    return {};
+  }
+  std::wstring value = entry->second;
+  // One pair around everything can hold several switches, whose values can have
+  // quotation marks of their own.
+  if (value.size() > 1 && value.front() == L'"' && value.back() == L'"') {
+    const size_t second = value.find(L'"', 1);
+    if (second == value.size() - 1 || value[second - 1] == L'=') {
+      value = value.substr(1, value.size() - 2);
+    }
+  }
+  return value;
 }
 
 UpdateArch Config::DetectArch() {

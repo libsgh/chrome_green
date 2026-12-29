@@ -170,20 +170,28 @@ bool ReplaceStringInPlace(std::wstring& subject,
   return find;
 }
 
+// Quotes `str` the way CommandLineToArgvW (used by Chrome) parses it: a
+// backslash escapes the following quotation mark, and backslashes before a
+// quotation mark are doubled. `""` doubling (the old approach) breaks paths
+// ending in a backslash such as `data_dir=D:\My Data\`.
+// https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-commandlinetoargvw
 std::wstring QuoteSpaceIfNeeded(const std::wstring& str) {
-  if (!str.contains(L' ')) {
+  if (str.find_first_of(L" \t\"") == std::wstring::npos) {
     return str;
   }
 
-  std::wstring escaped(L"\"");
-  for (auto c : str) {
+  std::wstring quoted(L"\"");
+  size_t backslashes = 0;
+  for (const wchar_t c : str) {
     if (c == L'"') {
-      escaped += L'"';
+      quoted.append(backslashes + 1, L'\\');
     }
-    escaped += c;
+    backslashes = c == L'\\' ? backslashes + 1 : 0;
+    quoted += c;
   }
-  escaped += L'"';
-  return escaped;
+  quoted.append(backslashes, L'\\');
+  quoted += L'"';
+  return quoted;
 }
 
 std::wstring JoinArgsString(const std::vector<std::wstring>& lines,

@@ -183,6 +183,7 @@ class Config {
 
   void LoadConfig();
   void LoadKeyMappings();
+  std::wstring LoadCommandLine();
   int LoadHoverTabDelay();
   int LoadBookmarkBarAutoHideDelay();
   int LoadOpenUrlNewTabMode();
