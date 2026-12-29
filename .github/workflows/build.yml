@@ -45,7 +45,11 @@ jobs:
           - name: build_arm64
             arch: arm64
     name: ${{ matrix.name }}
-    runs-on: windows-2025
+    # Pin the VS 2022 image: windows-2025 now ships VS 2026 / MSVC 14.52,
+    # whose STL requires Clang 22+ (STL1000), while the image only has
+    # clang-cl 20.1.8. windows-2022 provides MSVC 14.44 + LLVM 20.1.8 +
+    # SDK 10.0.26100.0, matching the tested local toolchain.
+    runs-on: windows-2022
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v7
@@ -102,7 +106,16 @@ jobs:
 
       - name: Set CLANG_BIN
         shell: bash
-        run: echo "CLANG_BIN=$(dirname "$(where clang-cl | head -n 1)")" >> $GITHUB_ENV
+        run: |
+          # Prefer standalone LLVM over VS's bundled clang-cl so the toolchain
+          # version is deterministic (MSVC STL enforces a minimum Clang version).
+          if [ -f "C:/Program Files/LLVM/bin/clang-cl.exe" ]; then
+            CLANG_BIN="C:/Program Files/LLVM/bin"
+          else
+            CLANG_BIN="$(dirname "$(where clang-cl | head -n 1)")"
+          fi
+          echo "CLANG_BIN=$CLANG_BIN" >> $GITHUB_ENV
+          "$CLANG_BIN/clang-cl.exe" --version
 
       - name: Setup Xmake
         uses: xmake-io/github-action-setup-xmake@v1
