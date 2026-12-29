@@ -325,14 +325,36 @@ std::wstring GetCommand(LPWSTR param) {
   return ReassembleCommandLine(processed.final_args, suffix);
 }
 
+// Puts `process` in a job that ends it when this process ends, however this
+// process ends: the job closes with its last handle, which only this process
+// holds because the handle isn't inheritable. Whatever `process` starts stays
+// out of the job, by default or when it asks to break away (Chrome's
+// `force_breakaway_from_job_` in base/process/launch.h, which needs
+// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`). So startup commands, other programs Chrome
+// opens and a browser it relaunches outlive this process.
+// https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information
+bool EndWithThisProcess(HANDLE process) {
+  const HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{
+      .BasicLimitInformation = {.LimitFlags =
+                                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                                    JOB_OBJECT_LIMIT_BREAKAWAY_OK |
+                                    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK}};
+  return job &&
+         ::SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                   &limits, sizeof(limits)) &&
+         ::AssignProcessToJobObject(job, process);
+}
+
 }  // namespace
 
 void Portable(LPWSTR param) {
   wchar_t path[MAX_PATH];
   ::GetModuleFileName(nullptr, path, MAX_PATH);
 
+  HANDLE browser_process = nullptr;
   // Build the relaunch command line inside an inner block so every local
-  // std::wstring / std::vector is destroyed normally BEFORE ExitProcess(0).
+  // std::wstring / std::vector is destroyed normally BEFORE ExitProcess().
   // ExitProcess skips C++ stack unwinding, but the MSVC Debug STL
   // (_ITERATOR_DEBUG_LEVEL=2) still validates still-live containers during
   // process teardown and aborts with "string iterators in range are from
@@ -357,9 +379,28 @@ void Portable(LPWSTR param) {
                                              command_line.end());
     command_line_buffer.emplace_back(L'\0');
 
-    STARTUPINFO startup_info{.cb = sizeof(STARTUPINFO),
-                             .dwFlags = STARTF_USESHOWWINDOW,
-                             .wShowWindow = SW_SHOWNORMAL};
+    // Windows has no exec, so the browser has to stand in for this process
+    // toward whoever started chrome.exe. Automation tools talk to Chrome over
+    // handles it inherits: the standard handles, the C runtime descriptors 3 and
+    // 4 in `lpReserved2` that `--remote-debugging-pipe` reads (Puppeteer,
+    // Playwright; content/browser/devtools/devtools_pipe_handler.cc), and raw
+    // handle values in `--remote-debugging-io-pipes` (ChromeDriver;
+    // chrome/test/chromedriver/net/pipe_builder.cc). An inherited handle keeps
+    // its value, so passing every inheritable handle on keeps all three valid.
+    // A shortcut's "Run" setting, such as "Minimized", comes in `wShowWindow`.
+    // https://github.com/Bush2021/chrome_plus/issues/307
+    STARTUPINFOW creator{};
+    ::GetStartupInfoW(&creator);
+    STARTUPINFOW startup_info{
+        .cb = sizeof(startup_info),
+        .dwFlags = creator.dwFlags &
+                   (STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES),
+        .wShowWindow = creator.wShowWindow,
+        .cbReserved2 = creator.cbReserved2,
+        .lpReserved2 = creator.lpReserved2,
+        .hStdInput = creator.hStdInput,
+        .hStdOutput = creator.hStdOutput,
+        .hStdError = creator.hStdError};
     PROCESS_INFORMATION process_info{};
     const std::wstring& current_directory = GetAppDir();
     // Keep this pre-entry relaunch on `CreateProcessW` instead of
@@ -372,15 +413,41 @@ void Portable(LPWSTR param) {
     // https://chromium.googlesource.com/chromium/src/+/HEAD/base/process/launch_win.cc#388
     // https://chromium.googlesource.com/chromium/src/+/HEAD/chrome/app/chrome_exe_main_win.cc#61
     // https://github.com/Bush2021/chrome_plus/issues/252 (upstream)
-    if (::CreateProcessW(path, command_line_buffer.data(), nullptr, nullptr,
-                         FALSE, 0, nullptr, current_directory.c_str(),
-                         &startup_info, &process_info)) {
-      ::CloseHandle(process_info.hThread);
+    if (!::CreateProcessW(path, command_line_buffer.data(), nullptr, nullptr,
+                          TRUE, 0, nullptr, current_directory.c_str(),
+                          &startup_info, &process_info)) {
+      DebugLog(L"Create portable process failed: {}", GetLastError());
+      return;
+    }
+    ::CloseHandle(process_info.hThread);
+    // The tools also watch the process they started: its exit stands for the
+    // browser's, and ending it ends the browser. But while this process lives on
+    // as the browser's parent, IDM's download panel doesn't show. So it stays
+    // only for a browser started for a program: with a DevTools switch, as these
+    // tools do, or headless, as for `--screenshot` and `--print-to-pdf`, whose
+    // callers wait for the file.
+    // https://github.com/Bush2021/chrome_plus/issues/130
+    if (!GetSwitchValue(param, L"--remote-debugging-pipe") &&
+        !GetSwitchValue(param, L"--remote-debugging-port") &&
+        !GetSwitchValue(param, L"--headless")) {
       ::CloseHandle(process_info.hProcess);
       ExitProcess(0);
     }
-    DebugLog(L"Create portable process failed: {}", GetLastError());
+    browser_process = process_info.hProcess;
+    // Wait in the executable's directory so this process doesn't hold on to the
+    // creator's working directory, which the browser lets go of too
+    // (`SetCwdForBrowserProcess` in chrome/app/chrome_exe_main_win.cc).
+    ::SetCurrentDirectoryW(current_directory.c_str());
   }
+
+  if (!EndWithThisProcess(browser_process)) {
+    DebugLog(L"Can't tie the browser to the launcher: error {}",
+             GetLastError());
+  }
+  ::WaitForSingleObject(browser_process, INFINITE);
+  DWORD exit_code = 0;
+  ::GetExitCodeProcess(browser_process, &exit_code);
+  ExitProcess(exit_code);
 }
 
 // ---------------------------------------------------------------------------
