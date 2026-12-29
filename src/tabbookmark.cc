@@ -15,6 +15,7 @@ namespace {
 
 constexpr UINT kDefaultDpi = 96;
 POINT lbutton_down_point = {-1, -1};
+POINT mbutton_down_point = {-1, -1};
 
 constexpr UINT_PTR kHoverTabTimerId = 0x68764254;  // 'hvBT'
 // Non-null while a dwell timer is armed on that top-level window.
@@ -33,6 +34,29 @@ std::optional<POINT> last_hover_move_point;
 // reverting the switch the user just made. Cleared once the cursor travels
 // beyond the jitter threshold.
 std::optional<POINT> wheel_switch_point;
+// Whether the wheel switched tabs with the right button held, whose release
+// then opens no menu.
+bool wheel_tab_ing_with_rbutton = false;
+
+// Smooth wheels and touchpads send one turn in many small steps. Returns how
+// many whole notches `delta` completes, positive away from the person.
+// (`BrowserRootView::OnMouseWheel` in
+// chrome/browser/ui/views/frame/browser_root_view.cc)
+int TakeWheelNotches(int delta) {
+  // Chrome forgets the rest of a notch when the mouse leaves instead.
+  constexpr ULONGLONG kMaxPauseMs = 1000;
+  static int turned = 0;
+  static ULONGLONG last_ticks = 0;
+  const ULONGLONG now = GetTickCount64();
+  if ((turned > 0) != (delta > 0) || now - last_ticks > kMaxPauseMs) {
+    turned = 0;
+  }
+  last_ticks = now;
+  turned += delta;
+  const int notches = turned / WHEEL_DELTA;
+  turned %= WHEEL_DELTA;
+  return notches;
+}
 
 enum class KeepTabTrigger {
   kRightClick = 0,
@@ -300,28 +324,39 @@ bool HandleMouseWheel(LPARAM lParam, const MOUSEHOOKSTRUCT* pmouse) {
     return false;
   }
 
-  HWND hwnd = GetFocus();
   const auto* pwheel = reinterpret_cast<const MOUSEHOOKSTRUCTEX*>(lParam);
   const int delta = GET_WHEEL_DELTA_WPARAM(pwheel->mouseData);
 
-  auto switch_tabs = [&]() {
-    hwnd = GetTopWnd(hwnd);
-    if (delta > 0) {
-      ExecuteCommand(IDC_SELECT_PREVIOUS_TAB, hwnd);
-    } else {
-      ExecuteCommand(IDC_SELECT_NEXT_TAB, hwnd);
+  auto switch_tabs = [&](HWND hwnd) {
+    const int notches = TakeWheelNotches(delta);
+    for (int i = 0; i < std::abs(notches); ++i) {
+      ExecuteCommand(
+          notches > 0 ? IDC_SELECT_PREVIOUS_TAB : IDC_SELECT_NEXT_TAB, hwnd);
     }
+    if (notches == 0) {
+      return false;
+    }
+    // Suspend hover re-arm until real cursor movement (see
+    // `wheel_switch_point`). Only a switch with the right button held keeps
+    // its menu closed (#198).
+    wheel_switch_point = pmouse->pt;
+    wheel_tab_ing_with_rbutton = IsKeyPressed(VK_RBUTTON);
     return true;
   };
 
   // If it is used to switch tabs when the right button is held.
   if (config.IsWheelTabWhenPressRightButton() && IsKeyPressed(VK_RBUTTON)) {
-    return switch_tabs();
+    if (const HWND window = GetTopWnd(GetFocus())) {
+      return switch_tabs(window);
+    }
   }
 
   // If the mouse wheel is used to switch tabs when the mouse is on the tab bar.
   if (config.IsWheelTab() && IsOnTabBar(pmouse->pt)) {
-    return switch_tabs();
+    // The wheel also turns over a window that isn't in front.
+    if (const HWND window = GetChromeRootWindowAt(pmouse->pt)) {
+      return switch_tabs(window);
+    }
   }
 
   return false;
@@ -390,6 +425,14 @@ bool HandleMiddleClick(const MOUSEHOOKSTRUCT* pmouse) {
   const HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
   const auto hit = FindTabHitResult(pt, config.IsKeepLastTabEnabled(), false);
   if (!hit) {
+    return false;
+  }
+
+  // Chrome closes a tab only when the button goes down and up on it
+  // (`Tab::OnMouseReleased` in chrome/browser/ui/views/tabs/tab.cc).
+  RECT rect;
+  if (FAILED(hit->tab->get_CurrentBoundingRectangle(&rect)) ||
+      !PtInRect(&rect, mbutton_down_point)) {
     return false;
   }
 
@@ -465,7 +508,7 @@ bool HandleBookmark(const MOUSEHOOKSTRUCT* pmouse) {
     // the cursor on release.
     SetCursorPos(pt.x, pt.y);
     if (mode == 1) {
-      SendKey(VK_MBUTTON, VK_SHIFT);
+      SendKey(VK_SHIFT, VK_MBUTTON);
     } else if (mode == 2) {
       SendKey(VK_MBUTTON);
     }
@@ -524,6 +567,7 @@ bool TabBookmarkMouseHandler(WPARAM wParam, LPARAM lParam) {
     case WM_MBUTTONDOWN:
     case WM_NCMBUTTONDOWN:
       CancelHoverTabTimer();
+      mbutton_down_point = pmouse->pt;
       closing_tab_by_middle = false;
       return false;
     case WM_RBUTTONDOWN:
@@ -569,17 +613,7 @@ bool TabBookmarkMouseHandler(WPARAM wParam, LPARAM lParam) {
       // An explicit wheel switch inside the dwell window must not be
       // overridden by the pending hover activation.
       CancelHoverTabTimer();
-      if (HandleMouseWheel(lParam, pmouse)) {
-        // Suspend hover re-arm until real cursor movement (see
-        // `wheel_switch_point`).
-        wheel_switch_point = pmouse->pt;
-        // Mark it true only when a tab switch is performed via mouse wheel with
-        // right button pressed. Otherwise, normal mouse wheel to switch tabs
-        // will swallow irrelevant RBUTTONUP events, causing #198.
-        wheel_tab_ing_with_rbutton = IsKeyPressed(VK_RBUTTON);
-        return true;
-      }
-      return false;
+      return HandleMouseWheel(lParam, pmouse);
     case WM_LBUTTONDBLCLK:
       if (closing_tab_by_dblclk) {
         // Windows generates consecutive WM_LBUTTONDBLCLK for rapid clicks
@@ -620,13 +654,14 @@ bool TabBookmarkMouseHandler(WPARAM wParam, LPARAM lParam) {
   return false;
 }
 
-bool HandleKeepTab(WPARAM wParam) {
+bool HandleKeepTab(WPARAM wParam, LPARAM lParam) {
   if (!config.IsKeepLastTabEnabled()) {
     return false;
   }
 
-  if (!(wParam == 'W' && IsKeyPressed(VK_CONTROL) && !IsKeyPressed(VK_SHIFT)) &&
-      !(wParam == VK_F4 && IsKeyPressed(VK_CONTROL))) {
+  // AltGr holds down Ctrl and Alt: with W it types a letter on some layouts.
+  if ((wParam != 'W' && wParam != VK_F4) || !IsKeyPressed(VK_CONTROL) ||
+      IsKeyPressed(VK_SHIFT) || IsKeyPressed(VK_MENU)) {
     return false;
   }
 
@@ -641,6 +676,13 @@ bool HandleKeepTab(WPARAM wParam) {
   // normally.
   if (!tab_count.has_value()) {
     return false;
+  }
+
+  // Chrome closes one tab however long the keys are held (`IsCommandRepeatable`
+  // in chrome/browser/ui/accelerator_table.cc), but only when Windows marks the
+  // repeats. In fullscreen the page comes first, and it can use each of them.
+  if (HIWORD(lParam) & KF_REPEAT) {
+    return *tab_count == 1 || !IsWindowFullScreen(hwnd);
   }
 
   const bool need_keep =
@@ -688,7 +730,7 @@ bool TabBookmarkKeyboardHandler(WPARAM wParam, LPARAM lParam) {
   // hover intent.
   CancelHoverTabTimer();
 
-  if (HandleKeepTab(wParam)) {
+  if (HandleKeepTab(wParam, lParam)) {
     return true;
   }
 

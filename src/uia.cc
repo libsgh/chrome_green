@@ -103,6 +103,9 @@ struct UiaSession {
   ComPtr<IUIAutomation> automation;
   ComPtr<IUIAutomationTreeWalker> control_view_walker;
   ComPtr<IUIAutomationTreeWalker> raw_view_walker;
+  // Tree filter set to the true condition: the `BuildCache` variants of
+  // `FindFirst`/`FindAll` then search the raw view.
+  ComPtr<IUIAutomationCacheRequest> raw_view_request;
   CachedClassConditions class_conditions;
   TabUiCache tab_ui_cache;
   BookmarkBarUiCache bookmark_bar_cache;
@@ -200,6 +203,16 @@ UiaSession* GetUiaSession() {
   if (FAILED(session.automation->get_RawViewWalker(&session.raw_view_walker)) ||
       !session.raw_view_walker) {
     DebugLog(L"UIA: get_RawViewWalker failed");
+    return nullptr;
+  }
+
+  ComPtr<IUIAutomationCondition> true_condition;
+  if (FAILED(session.automation->CreateCacheRequest(
+          session.raw_view_request.ReleaseAndGetAddressOf())) ||
+      FAILED(session.automation->CreateTrueCondition(
+          true_condition.ReleaseAndGetAddressOf())) ||
+      FAILED(session.raw_view_request->put_TreeFilter(true_condition.Get()))) {
+    DebugLog(L"UIA: failed to create raw view cache request");
     return nullptr;
   }
 
@@ -433,24 +446,6 @@ ComPtr<IUIAutomationElement> FindFirstDescendantByClass(
   return hit;
 }
 
-std::optional<int> CountDescendantsByClassRaw(
-    const UiaSession& session,
-    const ComPtr<IUIAutomationElement>& root,
-    std::wstring_view class_name) {
-  if (!root || !session.raw_view_walker) {
-    return std::nullopt;
-  }
-
-  int count = 0;
-  TraverseDescendantsRaw(session, root, [&](const auto& node) {
-    if (HasClassName(node, class_name)) {
-      ++count;
-    }
-    return false;
-  });
-  return count;
-}
-
 ComPtr<IUIAutomationElement> FindSiblingByClass(
     const UiaSession& session,
     const ComPtr<IUIAutomationElement>& element,
@@ -603,18 +598,6 @@ TreeScope GetTabElementScope(TabContainerKind kind) {
                                                : TreeScope_Subtree;
 }
 
-std::wstring_view GetTabElementClassName(TabContainerKind kind) {
-  switch (kind) {
-    case TabContainerKind::kHorizontal:
-      return L"Tab";
-    case TabContainerKind::kVertical:
-      return L"VerticalTabView";
-    case TabContainerKind::kUnified:
-      return L"TabView";
-  }
-  return L"Tab";
-}
-
 const ComPtr<IUIAutomationCondition>& GetTabElementCondition(
     const UiaSession& session,
     TabContainerKind kind) {
@@ -628,6 +611,8 @@ const ComPtr<IUIAutomationCondition>& GetTabElementCondition(
   }
   return session.class_conditions.tab;
 }
+
+}  // namespace
 
 bool IsWindowFullScreen(HWND hwnd) {
   RECT window_rect;
@@ -650,6 +635,8 @@ bool IsWindowFullScreen(HWND hwnd) {
          window_rect.right == monitor_info.rcMonitor.right &&
          window_rect.bottom == monitor_info.rcMonitor.bottom;
 }
+
+namespace {
 
 // Resolves the tab container inside an already validated tab strip region.
 // The region subtree is content-free, so scoped `FindFirst` is safe here. Trust
@@ -919,11 +906,46 @@ bool IsOnTabCloseButton(const UiaSession& session,
   return PtInRect(&close_button_rect, pt) != FALSE;
 }
 
+// Counts tabs in the raw view with a scoped Find. A tree walker can't replace
+// the search: the unified strip of Chrome 152 creates the accessibility nodes
+// of its tabs only when a Find reaches them, and until then a walker sees none
+// (issue #275). The raw view also includes tabs hidden in a collapsed group.
+std::optional<int> CountRawTabElements(const UiaSession& session,
+                                       const TabContainer& tab_container) {
+  if (!tab_container.element) {
+    return std::nullopt;
+  }
+  ComPtr<IUIAutomationElementArray> tab_elements;
+  if (FAILED(tab_container.element->FindAllBuildCache(
+          GetTabElementScope(tab_container.kind),
+          GetTabElementCondition(session, tab_container.kind).Get(),
+          session.raw_view_request.Get(),
+          tab_elements.ReleaseAndGetAddressOf())) ||
+      !tab_elements) {
+    return std::nullopt;
+  }
+  int count = 0;
+  if (FAILED(tab_elements->get_Length(&count))) {
+    return std::nullopt;
+  }
+  return count;
+}
+
+// Searches the raw view: fullscreen hides the tab strip from the control
+// view, which is the default filter of `FindAll`, so a plain search finds no
+// tab there (issue #299). Hit-testing keeps the control view because the
+// hidden tabs still report their strip rectangle, which overlaps the
+// bookmark bar on the fullscreen New Tab page. The raw view also returns tabs
+// hidden in a collapsed group; `IsSelected` filters the result either way.
 ComPtr<IUIAutomationElement> FindSelectedTabElement(
     const UiaSession& session,
     const TabContainer& tab_container) {
-  const auto tab_elements = FindTabElements(session, tab_container);
-  if (!tab_elements) {
+  ComPtr<IUIAutomationElementArray> tab_elements;
+  if (FAILED(tab_container.element->FindAllBuildCache(
+          GetTabElementScope(tab_container.kind),
+          GetTabElementCondition(session, tab_container.kind).Get(),
+          session.raw_view_request.Get(),
+          tab_elements.ReleaseAndGetAddressOf()))) {
     return nullptr;
   }
 
@@ -970,9 +992,7 @@ std::optional<TabHitResult> BuildTabHitResult(const UiaSession& session,
 
   int tab_count = 0;
   if (need_count) {
-    const auto raw_count =
-        CountDescendantsByClassRaw(session, tab_container.element,
-                                   GetTabElementClassName(tab_container.kind));
+    const auto raw_count = CountRawTabElements(session, tab_container);
     if (!raw_count) {
       return std::nullopt;
     }
@@ -987,16 +1007,47 @@ std::optional<TabHitResult> BuildTabHitResult(const UiaSession& session,
   return hit_result;
 }
 
-// `region` is the tab strip region: the New Tab `TabStripControlButton` sits
-// beside the tab container inside it, and anchoring there keeps the search
-// out of the content branch (a window-root search would cross it, issue
-// #270). A null region (fullscreen raw fallback) skips straight to the
-// user-configured names in the caller.
-std::optional<std::wstring> GetNewTabButtonName(
+// Ancestors of a tab container are all browser chrome, so this climb never
+// enters the web content branch.
+ComPtr<IUIAutomationElement> FindRawTabStripRegionAncestor(
     const UiaSession& session,
-    const ComPtr<IUIAutomationElement>& region) {
-  const auto button = FindFirstDescendantByClass(
-      region, session.class_conditions.tab_strip_control_button);
+    ComPtr<IUIAutomationElement> element) {
+  while (element) {
+    ComPtr<IUIAutomationElement> parent;
+    if (FAILED(session.raw_view_walker->GetParentElement(
+            element.Get(), parent.ReleaseAndGetAddressOf()))) {
+      return nullptr;
+    }
+    if (HasAnyClassName(parent, {L"HorizontalTabStripRegionView",
+                                 L"HorizontalTabStripRegionViewOld",
+                                 L"VerticalTabStripRegionView"})) {
+      return parent;
+    }
+    element = std::move(parent);
+  }
+  return nullptr;
+}
+
+// The New Tab `TabStripControlButton` sits beside the tab container inside
+// the tab strip region, and anchoring there keeps the search out of the
+// content branch (a window-root search would cross it, issue #270). The
+// fullscreen fallback caches no region, so climb to it in the raw view and
+// search it there.
+std::optional<std::wstring> GetNewTabButtonName(const UiaSession& session,
+                                                const TabUiCache& ui) {
+  ComPtr<IUIAutomationElement> button;
+  if (ui.region) {
+    button = FindFirstDescendantByClass(
+        ui.region, session.class_conditions.tab_strip_control_button);
+  } else if (const auto region =
+                 FindRawTabStripRegionAncestor(session, ui.container.element)) {
+    if (FAILED(region->FindFirstBuildCache(
+            TreeScope_Subtree,
+            session.class_conditions.tab_strip_control_button.Get(),
+            session.raw_view_request.Get(), button.ReleaseAndGetAddressOf()))) {
+      button = nullptr;
+    }
+  }
   if (!button) {
     return std::nullopt;
   }
@@ -1061,6 +1112,30 @@ bool WindowHostsWebContent(HWND window) {
   return found;
 }
 
+bool ContainsPoint(const ComPtr<IUIAutomationElement>& element, POINT pt) {
+  RECT rect;
+  return SUCCEEDED(element->get_CurrentBoundingRectangle(&rect)) &&
+         PtInRect(&rect, pt);
+}
+
+// True when the address bar's open suggestions cover `pt`. Chrome 162 draws
+// them inside the browser window, where they leave `BookmarkButton` below them
+// in the tree with its rectangle (issue #162). The frame's own rectangle
+// includes its shadow, which lets clicks through, so test what it holds
+// (chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc).
+bool IsUnderSuggestions(const UiaSession& session,
+                        const ComPtr<IUIAutomationElement>& window_element,
+                        POINT pt) {
+  const auto frame = FindShallowDescendantByClasses(
+      session.control_view_walker.Get(), window_element,
+      {L"RoundedOmniboxResultsFrame"}, /*max_visited=*/32);
+  ComPtr<IUIAutomationElement> suggestions;
+  return frame &&
+         SUCCEEDED(session.control_view_walker->GetFirstChildElement(
+             frame.Get(), suggestions.ReleaseAndGetAddressOf())) &&
+         suggestions && ContainsPoint(suggestions, pt);
+}
+
 // Resolve a bookmark under `pt` without `ElementFromPoint`, mirroring the tab
 // hit-testing approach (see the comment block above `FindTabHitResult`).
 // Every scan stays out of web content: the anchored subtrees have no content
@@ -1074,19 +1149,19 @@ FindBookmarkCoveringPoint(const UiaSession& session, HWND window, POINT pt) {
 
   // Main browser window: anchor the scan to `TopContainerView`, the content-
   // free sibling of the page branch. `BookmarkButton` only ever lives in the
-  // bookmark bar beneath it, and the omnibox results popup is mirrored under a
-  // different `BrowserRootView` branch (outside `TopContainerView`), so a
-  // covered `BookmarkButton` is unambiguous -- no narrowing to
-  // `BookmarkBarView` and no former #238 z-order workaround needed. The BFS
-  // (not a root-scoped `FindFirst`) matters on windows that lack
+  // bookmark bar beneath it, so no narrowing to `BookmarkBarView` is needed.
+  // The BFS (not a root-scoped `FindFirst`) matters on windows that lack
   // `TopContainerView`, e.g. undocked DevTools: pre-order `FindFirst` walks
   // the entire renderer tree before failing and switches web-contents
   // accessibility on, the #270 failure mode.
   if (const auto top_container = FindShallowDescendantByClasses(
           session.control_view_walker.Get(), window_element,
           {L"TopContainerView"}, /*max_visited=*/256)) {
-    return FindBookmarkInAnchor(top_container,
-                                session.class_conditions.bookmark_button, pt);
+    const auto bookmark = FindBookmarkInAnchor(
+        top_container, session.class_conditions.bookmark_button, pt);
+    return bookmark && !IsUnderSuggestions(session, window_element, pt)
+               ? bookmark
+               : nullptr;
   }
 
   // `FindBarHost` is a separate widget positioned from
@@ -1288,8 +1363,7 @@ std::optional<int> FindTabCount(HWND hwnd) {
   // control view but still present in the raw tree, and they must be counted so
   // `keep_tab` does not mistake the last visible tab for the last tab overall.
   // Scoping the raw traversal to a credible tab container keeps it cheap.
-  return CountDescendantsByClassRaw(*session, ui->container.element,
-                                    GetTabElementClassName(ui->container.kind));
+  return CountRawTabElements(*session, ui->container);
 }
 
 // The wheel path used `IUIAutomation::ElementFromPoint`, whose HWND routing
@@ -1446,7 +1520,7 @@ bool IsOnNewTab(HWND hwnd, const std::vector<std::wstring>& extra_tab_names) {
     return false;
   }
 
-  const auto std_name = GetNewTabButtonName(*session, ui->region);
+  const auto std_name = GetNewTabButtonName(*session, *ui);
   if (std_name && selected_name->contains(*std_name)) {
     return true;
   }
@@ -1490,7 +1564,7 @@ bool IsOnNewTabPage(HWND hwnd) {
     return false;
   }
 
-  const auto std_name = GetNewTabButtonName(*session, ui->region);
+  const auto std_name = GetNewTabButtonName(*session, *ui);
   if (std_name && selected_name->contains(*std_name)) {
     return true;
   }

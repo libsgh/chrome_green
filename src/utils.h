@@ -149,6 +149,15 @@ void LaunchCommands(const std::wstring& get_commands, DWORD wait_ms = 0);
 // Returns the number of windows signalled.
 int RequestBrowserShutdown();
 
+// Returns the Chrome root window under `pt`, or nullptr when the window
+// there is not part of Chrome.
+[[nodiscard]] HWND GetChromeRootWindowAt(POINT pt);
+// True when another process under this installation's AppDir is still alive.
+// Windows spawns a short-lived chrome.exe when an external app opens a URL:
+// it forwards the command line to the existing browser and exits. That process
+// must not be mistaken for a browser start/restart (it would apply a pending
+// update, pop the CG updater window and close the running browser).
+[[nodiscard]] bool HasOtherInstallChromeRunning();
 // Keyboard and mouse input functions
 // Template function for sending combined key operations - kept in header
 template <typename... T>

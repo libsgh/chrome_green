@@ -450,6 +450,10 @@ int RequestBrowserShutdown() {
   ShutdownScan scan;
   ::EnumWindows(RequestShutdownEnumProc, reinterpret_cast<LPARAM>(&scan));
   return scan.count;
+HWND GetChromeRootWindowAt(POINT pt) {
+  const HWND hwnd = ::WindowFromPoint(pt);
+  const HWND root = hwnd ? ::GetAncestor(hwnd, GA_ROOT) : nullptr;
+  return root && IsChromeWindow(root) ? root : nullptr;
 }
 
 namespace {
