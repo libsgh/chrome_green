@@ -2,7 +2,10 @@
 
 #include <psapi.h>
 #include <shobjidl.h>
+
+#include <atomic>
 #include <string>
+#include <thread>
 
 #include "detours.h"
 
@@ -29,8 +32,127 @@
 #include "version.h"
 
 using Startup = int (*)();
-static bool should_run_exit_cmd = false;
+constexpr DWORD kExitCommandsWaitMs = 3000;
+static std::atomic<bool> should_run_exit_cmd = false;
 Startup ExeMain = nullptr;
+auto RawExitProcess = ExitProcess;
+
+namespace {
+
+// The ID of the user data directory this process owns as a browser, empty when
+// it doesn't own one yet. `ProcessSingleton::Create` in
+// chrome/browser/process_singleton_win.cc titles a message window with the
+// directory. `base/win/message_window.cc` names the class, which other windows
+// of the process share, but their titles aren't directories.
+std::wstring GetDirectoryId(const std::wstring& path) {
+  const HANDLE directory =
+      ::CreateFileW(path.c_str(), 0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (directory == INVALID_HANDLE_VALUE) {
+    return L"";
+  }
+  // The file index and the volume serial number identify a file on a computer:
+  // https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by-handle_file_information
+  BY_HANDLE_FILE_INFORMATION info{};
+  const BOOL succeeded = ::GetFileInformationByHandle(directory, &info);
+  ::CloseHandle(directory);
+  if (!succeeded) {
+    return L"";
+  }
+  return std::to_wstring(info.dwVolumeSerialNumber) + L"-" +
+         std::to_wstring(info.nFileIndexHigh) + L"-" +
+         std::to_wstring(info.nFileIndexLow);
+}
+
+std::wstring FindOwnedUserDataDirId() {
+  constexpr wchar_t kWindowClass[] = L"Chrome_MessageWindow";
+  for (HWND window =
+           ::FindWindowExW(HWND_MESSAGE, nullptr, kWindowClass, nullptr);
+       window;
+       window = ::FindWindowExW(HWND_MESSAGE, window, kWindowClass, nullptr)) {
+    DWORD process_id = 0;
+    ::GetWindowThreadProcessId(window, &process_id);
+    if (process_id != ::GetCurrentProcessId()) {
+      continue;
+    }
+    wchar_t title[MAX_PATH] = {};
+    ::GetWindowTextW(window, title, MAX_PATH);
+    std::wstring directory_id = GetDirectoryId(title);
+    if (!directory_id.empty()) {
+      return directory_id;
+    }
+  }
+  return L"";
+}
+
+std::wstring WaitForOwnedUserDataDirId() {
+  constexpr DWORD kPollMs = 50;
+  std::wstring directory_id = FindOwnedUserDataDirId();
+  while (directory_id.empty()) {
+    ::Sleep(kPollMs);
+    directory_id = FindOwnedUserDataDirId();
+  }
+  return directory_id;
+}
+
+// Every `--portable` process gets here, including one that only hands its
+// command line to the browser on the same user data directory. The startup and
+// exit commands belong to the browser, and a process that hands off exits
+// without owning the directory, so this waits on a thread for that ownership.
+// `ShutdownPostThreadsStop` in chrome/browser/lifetime/browser_shutdown.cc
+// relaunches the browser while the old one is still exiting, so ownership also
+// isn't enough: the old browser may not have finished its exit commands. The
+// mutex orders the two. Its name comes from the directory's ID because Chrome
+// locks a file inside the directory, which makes every spelling of its path one
+// browser.
+void RunStartupCommands() {
+  if (config.GetLaunchOnStartup().empty() &&
+      config.GetLaunchOnExit().empty()) {
+    return;
+  }
+  std::thread([] {
+    const std::wstring directory_id = WaitForOwnedUserDataDirId();
+    const std::wstring mutex_name = L"Local\\chromegreen-launch-" + directory_id;
+    const HANDLE mutex = ::CreateMutexW(nullptr, FALSE, mutex_name.c_str());
+    if (!mutex || ::WaitForSingleObject(mutex, INFINITE) == WAIT_FAILED) {
+      return;
+    }
+    should_run_exit_cmd = true;
+    LaunchCommands(config.GetLaunchOnStartup());
+    // A mutex goes with the thread that owns it, so this thread has to outlive
+    // the browser. Its end abandons the mutex, and the next browser's wait
+    // returns WAIT_ABANDONED, which here means only that the holder is gone.
+    // https://learn.microsoft.com/en-us/windows/win32/sync/mutex-objects
+    ::Sleep(INFINITE);
+  }).detach();
+}
+
+// ExitProcess ends every other thread before DLL_PROCESS_DETACH, and with them
+// the owner of the mutex. A relaunched browser would then run its startup
+// commands ahead of the exit commands, which may be a `taskkill` of what those
+// startup commands started. So run the exit commands here, and let the mutex
+// go only when they finish.
+// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitprocess
+DECLSPEC_NORETURN void WINAPI MyExitProcess(UINT exit_code) {
+  if (should_run_exit_cmd.exchange(false)) {
+    LaunchCommands(config.GetLaunchOnExit(), kExitCommandsWaitMs);
+  }
+  RawExitProcess(exit_code);
+}
+
+void InstallExitProcessHook() {
+  DetourTransactionBegin();
+  DetourUpdateThread(GetCurrentThread());
+  DetourAttach(reinterpret_cast<LPVOID*>(&RawExitProcess),
+               reinterpret_cast<void*>(MyExitProcess));
+  const auto status = DetourTransactionCommit();
+  if (status != NO_ERROR) {
+    DebugLog(L"InstallExitProcessHook failed: {}", status);
+  }
+}
+
+}  // namespace
 
 void ChromeGreen() {
   // Force Chrome's AppUserModelID to our install-unique id and register the
@@ -96,8 +218,8 @@ void ChromeGreenCommand(LPWSTR param) {
     // default (non-portable) profile and the portable identity would be lost.
     ApplyPortableArgsToCommandLine();
     ChromeGreen();
-    LaunchCommands(config.GetLaunchOnStartup());
-    should_run_exit_cmd = true;
+    InstallExitProcessHook();
+    RunStartupCommands();
   }
 }
 
@@ -156,10 +278,8 @@ BOOL WINAPI DllMain(HINSTANCE hModule, DWORD dwReason, LPVOID pv) {
     LoadSysDll(hModule);
 
     InstallLoader();
-  } else if (dwReason == DLL_PROCESS_DETACH && ::should_run_exit_cmd) {
+  } else if (dwReason == DLL_PROCESS_DETACH) {
     ShutdownUpdater();
-    LaunchCommands(config.GetLaunchOnExit());
-    should_run_exit_cmd = false;
   }
   return TRUE;
 }

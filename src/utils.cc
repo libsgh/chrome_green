@@ -312,6 +312,7 @@ void SendString(const std::wstring& str) {
 }
 
 void LaunchCommands(const std::wstring& get_commands) {
+void LaunchCommands(const std::wstring& get_commands, DWORD wait_ms) {
   auto commands = StringSplit(
       get_commands,
       L';');  // Quotes should not be used as they can cause errors with paths
@@ -320,20 +321,50 @@ void LaunchCommands(const std::wstring& get_commands) {
   if (commands.empty()) {
     return;
   }
+  const std::wstring comspec = ExpandEnvironmentPath(L"%ComSpec%");
+  std::vector<HANDLE> processes;
   for (const auto& command : commands) {
+    if (command.empty()) {
+      continue;
+    }
     std::wstring expanded_path = ExpandEnvironmentPath(command);
     ReplaceStringInPlace(expanded_path, L"%app%", GetAppDir());
 
-    // Using `start` launches the command in a new window asynchronously,
-    // avoiding blocking Chrome's main thread. For more details:
-    // https://github.com/Bush2021/chrome_plus/issues/130#issuecomment-2925782726 (upstream)
-    // https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/start
-    //  `cmd /c` ensures the command window exits after execution, preventing
-    //  the "Not enough memory resources are available to process this command"
-    //  error even when all commands run successfully.
-    std::wstring cmd =
-        LR"(start "chrome_green cmd" cmd /c ")" + expanded_path + LR"(")";
-    _wsystem(cmd.c_str());
+    // `cmd` waits for the program it runs, so waiting for `cmd` while Chrome
+    // runs blocks Chrome and hid IDM's floating bar. See:
+    // https://github.com/Bush2021/chrome_plus/issues/130#issuecomment-2925782726
+    // `CREATE_NO_WINDOW` hides the console that `cmd` and console programs
+    // share, and GUI programs keep their windows. A command that needs a
+    // console opens one with `start "" <command>`. See:
+    // https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags
+    // `/s` stays out: it strips the quotes around a lone path with spaces,
+    // which GetPrivateProfileString has already taken from the INI value. See:
+    // https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd
+    std::wstring command_line = LR"(cmd /d /c ")" + expanded_path + LR"(")";
+    STARTUPINFOW startup_info{.cb = sizeof(STARTUPINFOW)};
+    PROCESS_INFORMATION process_info{};
+    if (::CreateProcessW(comspec.c_str(), command_line.data(), nullptr, nullptr,
+                         FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                         &startup_info, &process_info)) {
+      ::CloseHandle(process_info.hThread);
+      processes.emplace_back(process_info.hProcess);
+      DebugLog(L"Process {}: {}", process_info.dwProcessId, command_line);
+    } else {
+      DebugLog(L"Can't run {}: error {}", command_line, ::GetLastError());
+    }
+  }
+  if (!processes.empty()) {
+    ::WaitForMultipleObjects(static_cast<DWORD>(processes.size()),
+                             processes.data(), TRUE, wait_ms);
+  }
+  for (const HANDLE process : processes) {
+    // A command `cmd` can't find exits with 9009, and one still running past
+    // the wait with `STILL_ACTIVE` (259).
+    DWORD exit_code = 0;
+    if (wait_ms > 0 && ::GetExitCodeProcess(process, &exit_code)) {
+      DebugLog(L"Process {} exit code: {}", ::GetProcessId(process), exit_code);
+    }
+    ::CloseHandle(process);
   }
 }
 

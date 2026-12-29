@@ -141,6 +141,7 @@ void ExecuteCommand(int id, HWND hwnd = 0);
 // used to fill the omnibox with a URL before pressing Enter.
 void SendString(const std::wstring& str);
 void LaunchCommands(const std::wstring& get_commands);
+void LaunchCommands(const std::wstring& get_commands, DWORD wait_ms = 0);
 [[nodiscard]] bool IsChromeWindow(HWND hwnd);
 // Post WM_CLOSE to every visible top-level browser window of THIS install —
 // the same path Chrome itself uses for a user exit (CloseAllBrowsers), so
