@@ -290,12 +290,6 @@ std::wstring GetCommand(LPWSTR param) {
     if (!has_origin) {
       main_args.push_back(L"--translate-security-origin=" + origin);
     }
-    AppendTranslateLog("launch: injected --translate-script-url=" +
-                       WStringToUtf8(origin) + "translate/element.js" +
-                       (has_script ? " (script override already present)" : "") +
-                       (has_origin ? " (origin override already present)" : ""));
-  } else {
-    AppendTranslateLog("launch: translation disabled, no script override injected");
   }
 
   // Ensure --portable is present exactly once (it may already be on the line

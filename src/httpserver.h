@@ -24,9 +24,6 @@ int GetConfigServerPort();
 // Runs on a background thread; returns immediately.
 void StartHttpServer();
 
-// Append a line to ChromeGreen_Translate.log (always on, size-capped).
-void AppendTranslateLog(const std::string& line);
-
 // Stop the HTTP server.
 void StopHttpServer();
 

@@ -28,23 +28,14 @@ void ApplyPatch() {
     if (chrome) break;
     ::Sleep(50);
   }
-  if (!chrome) {
-    AppendTranslateLog("contextualsearch: chrome.dll not found");
-    return;
-  }
+  if (!chrome) return;
 
   const char* base = reinterpret_cast<const char*>(chrome);
   const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-  if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
-    AppendTranslateLog("contextualsearch: invalid PE header");
-    return;
-  }
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
       base + dos->e_lfanew);
-  if (nt->Signature != IMAGE_NT_SIGNATURE) {
-    AppendTranslateLog("contextualsearch: invalid NT header");
-    return;
-  }
+  if (nt->Signature != IMAGE_NT_SIGNATURE) return;
 
   const size_t tpl_len = sizeof(kTemplate) - 1;
   const char* found = nullptr;
@@ -69,31 +60,20 @@ void ApplyPatch() {
     }
     break;
   }
-  if (!found) {
-    AppendTranslateLog("contextualsearch: URL template not found");
-    return;
-  }
+  if (!found) return;
 
   const std::string replacement =
       "http://127.0.0.1:" + std::to_string(GetConfigServerPort()) +
       "/?{google:contextualSearchVersion}{google:contextualSearchContextData}";
-  if (replacement.size() > tpl_len) {
-    AppendTranslateLog("contextualsearch: replacement too long");
-    return;
-  }
+  if (replacement.size() > tpl_len) return;
 
   char* dst = const_cast<char*>(found);
   DWORD old_protect = 0;
-  if (!::VirtualProtect(dst, tpl_len, PAGE_READWRITE, &old_protect)) {
-    AppendTranslateLog("contextualsearch: VirtualProtect failed");
-    return;
-  }
+  if (!::VirtualProtect(dst, tpl_len, PAGE_READWRITE, &old_protect)) return;
   ::memcpy(dst, replacement.data(), replacement.size());
   ::memset(dst + replacement.size(), 0, tpl_len - replacement.size());
   DWORD dummy = 0;
   ::VirtualProtect(dst, tpl_len, old_protect, &dummy);
-
-  AppendTranslateLog("contextualsearch: template patched -> " + replacement);
 }
 
 }  // namespace

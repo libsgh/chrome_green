@@ -109,9 +109,6 @@ void Config::LoadConfig() {
   translate_.cors_proxy_url =
       GetIniString(L"translate", L"cors_proxy_url",
                    L"https://corsproxy.io/?url={url}");
-  translate_.log_text =
-      ::GetPrivateProfileIntW(L"translate", L"log_text", 0,
-                              GetIniPath().c_str()) != 0;
   boss_key_ = GetIniString(L"general", L"boss_key", L"");
   open_new_window_ = GetIniString(L"general", L"open_new_window", L"");
   open_url_group_ = GetIniString(L"general", L"open_url_group", L"");
@@ -441,9 +438,6 @@ custom_result_path=
 ; 注意：密钥会随请求经过代理，请仅使用可信代理。
 use_cors_proxy=0
 cors_proxy_url=https://corsproxy.io/?url={url}
-; 日志脱敏：默认 0 只记录长度/语言/状态，不把选中原文或译文写入日志；
-; 1 = 排障时记录原文（可能包含敏感文本，请勿长期开启）
-log_text=0
 
 [update]
 ; 更新通道：stable / beta / dev / canary

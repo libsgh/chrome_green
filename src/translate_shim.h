@@ -12,21 +12,7 @@ inline const char* GetTranslateShimJs() {
   // reverting the translation. A DOM attribute is shared across JS worlds, so the
   // second injection exits before registering a service or signaling ready.
   const docEl = document.documentElement;
-  if (docEl && docEl.getAttribute('data-cg-translate-shim') === '1') {
-    const skipCfg = window.CG_TRANSLATE_CONFIG || {};
-    const line = '[ChromeGreenTranslate] shim skipped: already injected';
-    try { console.log(line); } catch (e) {}
-    if (skipCfg.log_port) {
-      try {
-        const url = 'http://127.0.0.1:' + skipCfg.log_port +
-          '/api/translate/log?msg=' + encodeURIComponent(line);
-        const img = new Image();
-        img.src = url;
-        fetch(url, { mode: 'no-cors', keepalive: true }).catch(() => {});
-      } catch (e) {}
-    }
-    return;
-  }
+  if (docEl && docEl.getAttribute('data-cg-translate-shim') === '1') return;
   if (docEl) docEl.setAttribute('data-cg-translate-shim', '1');
 
   const state = {
@@ -41,11 +27,11 @@ inline const char* GetTranslateShimJs() {
   // server before each translation; on CSP/network failure keep the last CFG.
   let configPending = null;
   const refreshConfig = async () => {
-    if (!CFG.log_port || configPending) return configPending;
+    if (!CFG.server_port || configPending) return configPending;
     configPending = (async () => {
       try {
         const res = await fetch(
-          'http://127.0.0.1:' + CFG.log_port + '/api/translate/config',
+          'http://127.0.0.1:' + CFG.server_port + '/api/translate/config',
           { cache: 'no-store' }
         );
         if (!res.ok) return;
@@ -58,38 +44,6 @@ inline const char* GetTranslateShimJs() {
     })();
     try { await configPending; } finally { configPending = null; }
   };
-
-  // Diagnostic log: browser console + local config server file. Never throw
-  // from logging — it must not break translation.
-  const log = (msg) => {
-    const line = '[ChromeGreenTranslate] ' + String(msg);
-    try { console.log(line); } catch (e) {}
-    if (!CFG.log_port) return;
-    // Two independent GET beacons: an <img> (survives CSP connect-src) and a
-    // no-cors fetch (survives CSP img-src). Whichever the page allows gets
-    // through. Both are fire-and-forget.
-    try {
-      const url = 'http://127.0.0.1:' + CFG.log_port +
-        '/api/translate/log?msg=' + encodeURIComponent(line);
-      const img = new Image();
-      img.src = url;
-      fetch(url, { mode: 'no-cors', keepalive: true }).catch(() => {});
-    } catch (e) {}
-  };
-  // Never log API keys: keep scheme + host + path only.
-  const safeUrl = (u) => {
-    try {
-      const parsed = new URL(String(u), location.href);
-      return parsed.protocol + '//' + parsed.host + parsed.pathname;
-    } catch (e) {
-      return '<invalid-url>';
-    }
-  };
-  log('shim loaded: provider=' + provider + ' enabled=' + (CFG.enabled !== false) +
-      ' cors_proxy=' + (CFG.use_cors_proxy ? '1' : '0') +
-      ' cors_proxy_url=' + (CFG.cors_proxy_url ? safeUrl(CFG.cors_proxy_url) : '<empty>') +
-      ' custom_url=' + (CFG.custom_url ? safeUrl(CFG.custom_url) : '<empty>') +
-      ' api_key=' + (CFG.api_key ? 'set' : 'empty'));
 
   const langMap = {
     'zh-cn': 'zh-Hans',
@@ -140,16 +94,10 @@ inline const char* GetTranslateShimJs() {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs || 30000);
     try {
-      log('fetch start: ' + safeUrl(url) + ' method=' + ((options && options.method) || 'GET'));
       const res = await fetch(url, Object.assign({ signal: controller.signal }, options));
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
-      const serialized = typeof data === 'string' ? data : JSON.stringify(data);
-      log('fetch ok: ' + safeUrl(url) + ' bytes=' + serialized.length +
-        (CFG.log_text ? ' json=' + serialized.slice(0, 200) : ''));
-      return data;
+      return await res.json();
     } catch (error) {
-      log('fetch FAILED: ' + safeUrl(url) + ' error=' + (error && error.message ? error.message : String(error)));
       throw error;
     } finally {
       clearTimeout(timer);
@@ -385,18 +333,9 @@ inline const char* GetTranslateShimJs() {
         }
         if (filled && result.detected && !detected) detected = result.detected;
         tried.push(p + (filled ? ':' + filled + '/' + subset.length : ':empty'));
-        if (filled) {
-          if (tried.length > 1) {
-            log('fallback succeeded: ' + p + ' after ' + tried.slice(0, -1).join(', '));
-          } else if (next.length) {
-            log('partial result: ' + p + ' pending=' + next.length);
-          }
-        }
         pending = next;
       } catch (error) {
-        const reason = error && error.message ? error.message : String(error);
-        tried.push(p + ':' + reason);
-        log('provider FAILED: ' + p + ' error=' + reason);
+        tried.push(p + ':' + (error && error.message ? error.message : String(error)));
       }
     }
     if (pending.length) {
@@ -449,7 +388,6 @@ inline const char* GetTranslateShimJs() {
 
   const runTranslate = async (sourceLang, targetLang, onProgress) => {
     if (state.running) {
-      log('translatePage skipped: already running');
       onProgress(100, true, 0);
       return;
     }
@@ -459,10 +397,7 @@ inline const char* GetTranslateShimJs() {
       const from = normLang(sourceLang);
       const to = normLang(targetLang);
       const nodes = collectTextNodes();
-      log('translatePage called: from=' + (from || '<auto>') + ' to=' + to +
-          ' textNodes=' + nodes.length + ' primary=' + provider);
       if (!nodes.length) {
-        log('ERROR: no text nodes collected');
         onProgress(100, true, 1);
         return;
       }
@@ -486,10 +421,8 @@ inline const char* GetTranslateShimJs() {
         offset += batch.length;
         onProgress(Math.floor(offset * 100 / nodes.length), false, 0);
       }
-      log('translate complete: ' + offset + '/' + nodes.length + ' nodes');
       onProgress(100, true, 0);
     } catch (error) {
-      log('ERROR translate failed: ' + (error && error.message ? error.message : String(error)));
       console.error('ChromeGreen translate:', error);
       onProgress(100, true, 1);
     } finally {
@@ -498,7 +431,6 @@ inline const char* GetTranslateShimJs() {
   };
 
   const restore = () => {
-    log('restore called: ' + originals.size + ' nodes');
     originals.forEach((text, node) => { node.nodeValue = text; });
     originals.clear();
   };
@@ -515,7 +447,6 @@ inline const char* GetTranslateShimJs() {
   window.google = window.google || {};
   window.google.translate = window.google.translate || {};
   window.google.translate.TranslateService = () => service;
-  log('TranslateService registered, waiting for cr.googleTranslate');
 
   // translate.js defines cr.googleTranslate before this script runs; poll
   // briefly as a safety net in case a Chrome build changes the ordering.
@@ -525,22 +456,16 @@ inline const char* GetTranslateShimJs() {
       typeof window.cr.googleTranslate.onTranslateElementLoad === 'function';
     if (!ready) return false;
     state.signalSent = true;
-    log('cr.googleTranslate ready -> onTranslateElementLoad()');
     try {
       window.cr.googleTranslate.onTranslateElementLoad();
-    } catch (error) {
-      log('onTranslateElementLoad threw: ' + (error && error.message ? error.message : String(error)));
-    }
+    } catch (error) {}
     return true;
   };
   if (!notifyLoaded()) {
     let tries = 0;
     const waitForCr = () => {
       if (notifyLoaded()) return;
-      if (++tries >= 50) {
-        log('ERROR: cr.googleTranslate never appeared after 500ms');
-        return;
-      }
+      if (++tries >= 50) return;
       setTimeout(waitForCr, 10);
     };
     setTimeout(waitForCr, 0);

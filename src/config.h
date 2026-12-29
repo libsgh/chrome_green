@@ -55,7 +55,6 @@ class Config {
     std::wstring custom_result_path;
     bool use_cors_proxy = false;   // route custom / ai requests through a proxy
     std::wstring cors_proxy_url;   // {url} = encoded target, {rawurl} = raw
-    bool log_text = false;         // include raw selected/translated text in logs
   };
   const TranslateConfig& GetTranslateConfig() const { return translate_; }
   const std::wstring& GetBossKey() const { return boss_key_; }

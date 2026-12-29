@@ -328,7 +328,7 @@ std::string GetTranslateConfigJson() {
   std::ostringstream ss;
   ss << "{";
   ss << "\"enabled\":" << (c.enabled ? "true" : "false") << ",";
-  ss << "\"log_port\":" << GetConfigServerPort() << ",";
+  ss << "\"server_port\":" << GetConfigServerPort() << ",";
   ss << "\"provider\":\"" << JsonEscape(WStringToUtf8(c.provider)) << "\",";
   ss << "\"fallback\":" << (c.fallback ? "true" : "false") << ",";
   ss << "\"api_key\":\"" << JsonEscape(WStringToUtf8(c.api_key)) << "\",";
@@ -342,8 +342,7 @@ std::string GetTranslateConfigJson() {
      << JsonEscape(WStringToUtf8(c.custom_result_path)) << "\",";
   ss << "\"use_cors_proxy\":" << (c.use_cors_proxy ? "true" : "false") << ",";
   ss << "\"cors_proxy_url\":\""
-     << JsonEscape(WStringToUtf8(c.cors_proxy_url)) << "\",";
-  ss << "\"log_text\":" << (c.log_text ? "true" : "false");
+     << JsonEscape(WStringToUtf8(c.cors_proxy_url)) << "\"";
   ss << "}";
   return ss.str();
 }
@@ -498,32 +497,6 @@ int JsonGetInt(const std::string& json, const std::string& key) {
   return (end != json.substr(s).c_str()) ? (int)val : 0;
 }
 
-// Translation diagnostics go to a dedicated file, independent of the
-// debug_log switch, so a failed translation can always be investigated.
-// Keep it small: truncate once it grows past 512 KB.
-static void AppendTranslateLogInternal(const std::string& line) {
-  SYSTEMTIME st{};
-  ::GetLocalTime(&st);
-  char ts[32];
-  ::snprintf(ts, sizeof(ts), "[%02d:%02d:%02d.%03d] ",
-             st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-  std::string entry = std::string(ts) + line + "\r\n";
-
-  std::wstring path = GetAppDir() + L"\\ChromeGreen_Translate.log";
-  HANDLE h = ::CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
-                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                           nullptr);
-  if (h == INVALID_HANDLE_VALUE) return;
-  LARGE_INTEGER size{};
-  if (::GetFileSizeEx(h, &size) && size.QuadPart > 512 * 1024) {
-    ::SetFilePointerEx(h, LARGE_INTEGER{}, nullptr, FILE_BEGIN);
-    ::SetEndOfFile(h);
-  }
-  DWORD written = 0;
-  ::WriteFile(h, entry.data(), (DWORD)entry.size(), &written, nullptr);
-  ::CloseHandle(h);
-}
-
 // --- HTTP response builder ---
 
 std::string BuildResponse(int status, const std::string& content_type,
@@ -601,21 +574,12 @@ std::string HandleRequest(const HttpRequest& req) {
     // leave other contextual-search requests without a translation caption.
     const std::string ctxs = get_query("ctxs");
     if (ctxs != "3") {
-      AppendTranslateLogInternal(
-          "contextualsearch: ignored non-translate request ctxs=" + ctxs +
-          " header_bytes=" + std::to_string(req.discourse_context.size()));
       return BuildResponse(200, "application/json; charset=utf-8",
                            ")]}'\n{}\n", "Cache-Control: no-store\r\n");
     }
 
-    const auto& tr = config.GetTranslateConfig();
     std::string selected;
     if (!DecodeDiscourseSelection(req.discourse_context, selected)) {
-      AppendTranslateLogInternal(
-          "contextualsearch: query=" + req.path + " header_bytes=" +
-          std::to_string(req.discourse_context.size()) +
-          (tr.log_text ? " header=" + req.discourse_context : "") +
-          " (no selection decoded)");
       return BuildResponse(200, "application/json; charset=utf-8",
                            ")]}'\n{}\n", "Cache-Control: no-store\r\n");
     }
@@ -632,17 +596,6 @@ std::string HandleRequest(const HttpRequest& req) {
                              ",\"resolved_term\":" + q(selected) +
                              ",\"lang\":" + q(from) +
                              ",\"prevent_preload\":\"1\"}\n";
-    if (tr.log_text) {
-      AppendTranslateLogInternal("contextualsearch: selected=" + selected +
-                                 " from=" + from + " to=" + to +
-                                 " -> " + translated.substr(0, 120));
-    } else {
-      AppendTranslateLogInternal(
-          "contextualsearch: selected_bytes=" +
-          std::to_string(selected.size()) + " from=" + from + " to=" + to +
-          " translated_bytes=" + std::to_string(translated.size()) +
-          (translated == selected ? " (fallback)" : ""));
-    }
     return BuildResponse(200, "application/json; charset=utf-8", body,
                          "Cache-Control: no-store\r\n");
   }
@@ -653,14 +606,6 @@ std::string HandleRequest(const HttpRequest& req) {
   if (req.method == "GET" &&
       (req.path == "/translate/element.js" ||
        req.path.rfind("/translate/element.js?", 0) == 0)) {
-    const auto& tr = config.GetTranslateConfig();
-    AppendTranslateLogInternal("element.js requested: provider=" +
-                       WStringToUtf8(tr.provider) +
-                       " enabled=" + (tr.enabled ? "1" : "0") +
-                       " cors_proxy=" + (tr.use_cors_proxy ? "1" : "0") +
-                       " query=" + (req.path.find('?') != std::string::npos
-                                      ? req.path.substr(req.path.find('?'))
-                                      : std::string("<none>")));
     return BuildResponse(200, "application/javascript; charset=utf-8",
                          GetTranslateScript(),
                          "Cache-Control: no-store, no-cache, must-revalidate\r\n");
@@ -674,16 +619,6 @@ std::string HandleRequest(const HttpRequest& req) {
     return BuildResponse(200, "application/json; charset=utf-8",
                          GetTranslateConfigJson(),
                          "Cache-Control: no-store\r\n");
-  }
-
-  // Browser-side shim diagnostics via a GET beacon (?msg=), which works even
-  // when a page's CSP blocks cross-origin POST/fetch.
-  if (req.method == "GET" && req.path.rfind("/api/translate/log", 0) == 0) {
-    std::string msg;
-    const auto q = req.path.find("?msg=");
-    if (q != std::string::npos) msg = UrlDecode(req.path.substr(q + 5));
-    if (!msg.empty()) AppendTranslateLogInternal("[page] " + msg);
-    return BuildResponse(200, "application/json", "{\"ok\":true}");
   }
 
   // API: get status
@@ -911,13 +846,6 @@ std::string HandleRequest(const HttpRequest& req) {
           translate_use_cors_proxy ? L"1" : L"0", GetIniPath().c_str());
       WritePrivateProfileStringW(L"translate", L"cors_proxy_url",
           Utf8ToWstring(translate_cors_proxy_url).c_str(), GetIniPath().c_str());
-      if (was_translate_enabled != translate_enabled) {
-        AppendTranslateLogInternal(
-            translate_enabled
-                ? "config: [translate] enabled=1 saved; restart Chrome to activate"
-                : "config: [translate] enabled=0 saved; restart Chrome to "
-                  "restore native page translation and contextual search");
-      }
     }
 
     // --- tabs section (ported from chrome_plus tabbookmark) ---
@@ -1775,10 +1703,6 @@ void ServerThread() {
 }
 
 }  // namespace
-
-void AppendTranslateLog(const std::string& line) {
-  AppendTranslateLogInternal(line);
-}
 
 int ReserveConfigServerPort() {
   if (g_config_port != 0) return g_config_port;  // already reserved

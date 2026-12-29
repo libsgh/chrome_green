@@ -4,7 +4,6 @@
 #include <winhttp.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cstdint>
@@ -18,7 +17,6 @@
 #include <vector>
 
 #include "config.h"
-#include "httpserver.h"
 #include "utils.h"
 
 #pragma comment(lib, "winhttp.lib")
@@ -783,15 +781,7 @@ std::string TranslateSelectionText(const std::string& text,
                                    const std::string& to) {
   if (text.empty()) return "";
   const auto& cfg = config.GetTranslateConfig();
-  if (!cfg.enabled) {
-    static std::atomic<bool> warned{false};
-    if (!warned.exchange(true)) {
-      AppendTranslateLog(
-          "contextualsearch: translation disabled; restart Chrome to restore "
-          "native contextual search");
-    }
-    return text;
-  }
+  if (!cfg.enabled) return text;
 
   const std::string src = NormalizeLang(from);
   const std::string dst = NormalizeLang(to.empty() ? "zh-CN" : to);
@@ -809,33 +799,14 @@ std::string TranslateSelectionText(const std::string& text,
   }
 
   std::string translated;
-  std::string used;
-  std::string failures;
   for (const auto& provider : providers) {
     std::string error;
     std::string out;
     if (CallTranslationProvider(provider, cfg, text, src, dst, out, error) &&
         !out.empty()) {
       translated = out;
-      used = provider;
       break;
     }
-    if (!failures.empty()) failures += ", ";
-    failures += provider + ":" + (error.empty() ? "empty" : error);
-  }
-
-  if (cfg.log_text) {
-    AppendTranslateLog("contextualsearch: provider=" + used + " from=" + src +
-                       " to=" + dst + " text=" + text.substr(0, 80) +
-                       " -> " + translated.substr(0, 80) +
-                       (failures.empty() ? "" : " tried=" + failures));
-  } else {
-    AppendTranslateLog(
-        "contextualsearch: provider=" + used + " from=" + src + " to=" + dst +
-        " text_bytes=" + std::to_string(text.size()) +
-        " translated_bytes=" + std::to_string(translated.size()) +
-        (failures.empty() ? "" : " tried=" + failures) +
-        (translated.empty() ? " (fallback)" : ""));
   }
   return translated.empty() ? text : translated;
 }
