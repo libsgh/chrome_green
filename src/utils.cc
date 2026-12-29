@@ -4,6 +4,8 @@
 
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <tlhelp32.h>
+#include <wchar.h>
 
 #include <algorithm>
 #include <array>
@@ -593,4 +595,51 @@ UINT ParseHotkeys(std::wstring_view keys, bool no_repeat) {
     modifiers |= MOD_NOREPEAT;
 
   return MAKELPARAM(modifiers, virtual_key);
+}
+
+bool HasOtherInstallChromeRunning() {
+  const DWORD self_pid = ::GetCurrentProcessId();
+  const std::wstring app_dir = GetAppDir();
+  if (app_dir.empty()) {
+    return false;
+  }
+
+  const HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  bool found = false;
+  if (::Process32FirstW(snap, &entry)) {
+    do {
+      if (entry.th32ProcessID == self_pid) {
+        continue;
+      }
+      HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                     entry.th32ProcessID);
+      if (!process) {
+        continue;
+      }
+      wchar_t path[MAX_PATH];
+      DWORD size = MAX_PATH;
+      const BOOL ok = ::QueryFullProcessImageNameW(process, 0, path, &size);
+      ::CloseHandle(process);
+      if (!ok || size == 0) {
+        continue;
+      }
+      const std::wstring_view image(path, size);
+      // Prefix match, not just AppDir\chrome.exe: Chrome may run from a
+      // versioned subdirectory (e.g. <AppDir>\<version>\chrome.exe).
+      if (image.size() > app_dir.size() &&
+          ::_wcsnicmp(image.data(), app_dir.c_str(), app_dir.size()) == 0 &&
+          image[app_dir.size()] == L'\\') {
+        found = true;
+        break;
+      }
+    } while (::Process32NextW(snap, &entry));
+  }
+  ::CloseHandle(snap);
+  return found;
 }

@@ -956,6 +956,15 @@ bool ApplyPendingUpdate() {
 }
 
 void InitUpdater() {
+  // A URL opened from an external app spawns a short-lived chrome.exe that
+  // forwards the command line to the existing browser and exits. It must not
+  // start the HTTP server / scheduler or run any of the startup auto-apply
+  // paths — those belong to the first browser process of this install only.
+  if (HasOtherInstallChromeRunning()) {
+    AddDebugLog("InitUpdater: another Chrome process of this install is running, skipping");
+    return;
+  }
+
   // Load saved state
   LoadUpdateState();
 

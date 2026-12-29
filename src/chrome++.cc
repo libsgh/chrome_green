@@ -228,10 +228,19 @@ void ChromeGreenCommand(LPWSTR param) {
 int Loader() {
   // Only main interface.
   LPWSTR param = GetCommandLineW();
-  // DebugLog(L"param {}", param);
-  if (!wcsstr(param, L"-type=")) {
-    // Apply pending update before Chrome starts (if one is ready).
-    ApplyPendingUpdate();
+  // A switch without a value also means the browser (`GetProcessType` in
+  // chrome/install_static/install_util.cc). Match whole arguments, not substrings:
+  // a URL can contain e.g. `content-type=` or `--portable`.
+  const std::wstring process_type =
+      GetSwitchValue(param, L"--type").value_or(L"");
+  if (process_type.empty()) {
+    // Only the first browser process of this install may apply a pending
+    // update. External apps opening a URL spawn a short-lived chrome.exe that
+    // forwards the URL to the running browser and exits; treating it as a
+    // startup would pop the CG updater window and kill the live instance.
+    if (!HasOtherInstallChromeRunning()) {
+      ApplyPendingUpdate();
+    }
     ChromeGreenCommand(param);
   }
 
