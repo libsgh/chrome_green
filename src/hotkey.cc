@@ -345,11 +345,16 @@ void HideAndShow() {
   } else {
     for (auto r_iter = hwnd_list.rbegin(); r_iter != hwnd_list.rend();
          ++r_iter) {
+      // Such as a picture-in-picture video: keep its original topmost state.
+      const bool stays_on_top =
+          (GetWindowLongPtrW(*r_iter, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
       ShowWindow(*r_iter, SW_SHOW);
       SetWindowPos(*r_iter, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
       SetForegroundWindow(*r_iter);
-      SetWindowPos(*r_iter, HWND_NOTOPMOST, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE);
+      if (!stays_on_top) {
+        SetWindowPos(*r_iter, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE);
+      }
       SetActiveWindow(*r_iter);
     }
     hwnd_list.clear();
