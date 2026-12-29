@@ -189,7 +189,10 @@ void SendKey(T&&... keys) {
     }
     inputs.emplace_back(std::move(input));
   }
-  for (auto& key : keys_) {
+  // The last key goes up first, as a hand lets go. Alt or Shift going up while
+  // Enter is still down makes Windows switch the input language.
+  for (auto it = keys_.rbegin(); it != keys_.rend(); ++it) {
+    const auto& key = *it;
     INPUT input = {0};
     // Adjust mouse messages
     switch (key) {
