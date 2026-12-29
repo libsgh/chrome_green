@@ -1211,6 +1211,33 @@ void SendResponse(SOCKET client, const std::string& response) {
   closesocket(client);
 }
 
+// Chrome caps HTTP/1.1 connections at 6 per host:port. Every open config-page
+// tab holds one `EventSource('/api/stream')` alive for its whole lifetime, so
+// opening 6 tabs exhausts all slots and any new config-page load hangs forever
+// at "正在加载..." waiting for a socket. Cap concurrent long-lived streams so
+// ordinary page/API requests always have slots; excess streams get a one-shot
+// status frame and EventSource's built-in reconnect turns them into ~1s
+// polling, which still keeps the UI live without holding a connection.
+constexpr int kMaxConcurrentStreams = 3;
+std::atomic<int> g_active_streams{0};
+
+class StreamSlot {
+ public:
+  StreamSlot() {
+    int n = g_active_streams.load();
+    while (n < kMaxConcurrentStreams &&
+           !g_active_streams.compare_exchange_weak(n, n + 1)) {}
+    acquired_ = n < kMaxConcurrentStreams;
+  }
+  ~StreamSlot() {
+    if (acquired_) g_active_streams.fetch_sub(1);
+  }
+  bool acquired() const { return acquired_; }
+
+ private:
+  bool acquired_ = false;
+};
+
 // Server-Sent Events handler: keep the connection open and stream the status
 // JSON (~every 300ms) so the config page updates the progress bar / speed /
 // ETA in real time without any client-side polling. EventSource auto-reconnects
@@ -1335,7 +1362,24 @@ void HandleClient(SOCKET client) {
   // stays open; we push the status JSON every ~300ms so the progress bar /
   // speed / ETA update in real time. Returning here skips the one-shot path.
   if (req.method == "GET" && req.path == "/api/stream") {
-    HandleStream(client);
+    StreamSlot slot;
+    if (!slot.acquired()) {
+      // Shed the long-lived stream: one status frame, then close. EventSource
+      // reconnects after `retry: 1000` so the page still gets live-ish status
+      // while freeing the socket for new config-page loads.
+      std::string frame =
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: text/event-stream\r\n"
+          "Cache-Control: no-cache, no-transform\r\n"
+          "Connection: close\r\n"
+          "Access-Control-Allow-Origin: *\r\n"
+          "retry: 1000\r\n"
+          "\r\n"
+          "data: " + GetStatusJson() + "\n\n";
+      SendResponse(client, frame);
+    } else {
+      HandleStream(client);
+    }
     return;
   }
 
