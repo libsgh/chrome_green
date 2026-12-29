@@ -87,7 +87,7 @@ void ChromeGreen() {
 }
 
 void ChromeGreenCommand(LPWSTR param) {
-  if (!wcsstr(param, L"--portable")) {
+  if (!GetSwitchValue(param, L"--portable").has_value()) {
     Portable(param);
   } else {
     // Launched with --portable (pinned item / desktop shortcut): make sure the

@@ -443,7 +443,7 @@ void ApplyPortableArgsToCommandLine() {
   // it was either launched by Portable()'s relaunch (its REAL command line has
   // it) or already injected — do not rebuild (rebuilding duplicates switches
   // like --portable / --disable-features, which we want to avoid).
-  if (wcsstr(cmd, L"--user-data-dir=")) return;
+  if (GetSwitchValue(cmd, L"--user-data-dir").has_value()) return;
 
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(cmd, &argc);
@@ -469,4 +469,23 @@ void ApplyPortableArgsToCommandLine() {
     logged += L" ...(truncated)";
   }
   DiagLog(L"[PORTABLE] rebuilt command line with portable args:\n{}", logged);
+}
+
+std::optional<std::wstring> GetSwitchValue(LPWSTR param,
+                                           std::wstring_view name) {
+  if (!param) {
+    return std::nullopt;
+  }
+  auto [command_line, suffix] = SplitSingleArgumentSwitch(param);
+  auto [main_args, trailing_args] =
+      SeparateSentinelArgs(ParseCommandLineArgs(command_line));
+  for (const std::wstring_view arg : main_args) {
+    if (arg == name) {
+      return L"";
+    }
+    if (arg.starts_with(name) && arg[name.size()] == L'=') {
+      return std::wstring(arg.substr(name.size() + 1));
+    }
+  }
+  return std::nullopt;
 }

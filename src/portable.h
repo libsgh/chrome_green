@@ -3,9 +3,18 @@
 
 #include <windows.h>
 
+#include <optional>
 #include <string>
+#include <string_view>
 
 void Portable(LPWSTR param);
+
+// Returns the value of the first switch called `name` in `param`, empty for a
+// switch without one and `std::nullopt` when `param` doesn't have it. A URL or
+// path in `param` can contain any text, so only the arguments Chrome reads as
+// switches count.
+std::optional<std::wstring> GetSwitchValue(LPWSTR param,
+                                           std::wstring_view name);
 
 // Inject the configured portable paths (--user-data-dir / --disk-cache-dir /
 // config command line) into the current process's PEB command line when they
