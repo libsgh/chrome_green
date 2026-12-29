@@ -1,13 +1,18 @@
 #include "appid.h"
 
 #include <propidl.h>
+#include <shlwapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <windows.h>
 
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <cwctype>
+#include <new>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "detours.h"
@@ -441,58 +446,313 @@ static void SetCapturedAumid(const wchar_t* id) {
   LeaveCriticalSection(&g_aumid_cs);
 }
 
-class PropertyStoreWrapper : public IPropertyStore {
- public:
-  PropertyStoreWrapper(IPropertyStore* inner)
-      : m_inner(inner), m_ref(1) {
-    if (m_inner) m_inner->AddRef();
-  }
-  virtual ~PropertyStoreWrapper() {
-    if (m_inner) m_inner->Release();
-  }
+// Chrome derives its AppUserModelIDs in chrome/browser/shell_integration_win.cc
+// (GetAppUserModelIdForBrowser, GetExpectedAppId). For a portable copy they are
+// not unique: copies whose data folders share a name get the same ID, and a .lnk
+// without `--user-data-dir` is given the installed Chrome's ID. Chrome hands
+// its IDs to Windows through the process, each window's property store, the
+// jump list (chrome/browser/win/jumplist_updater.cc) and .lnk files
+// (base/win/shortcut.cc; since 157, MigrateTaskbarShortcutLocation rewrites
+// taskbar pins every 30 days in MigrateShortcutsInPath). Every one of these is
+// hooked below and maps the ID with `MapAppId`, so pins, windows and the jump
+// list (New window, New Incognito window, ...) all land in one taskbar group.
 
-  IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-    if (riid == IID_IPropertyStore || riid == IID_IUnknown) {
-      *ppv = this;
+// Web app IDs ("<base>._crx_<app id>[.<profile>]", see
+// GenerateApplicationNameFromAppId in
+// chrome/browser/web_applications/web_app_helpers.cc) keep Chrome's value, so
+// each app keeps its own taskbar group and matches the shortcuts Chrome
+// creates for it. Everything else (browser windows of every profile, DevTools,
+// picture-in-picture, `--app=<url>` windows) shares this copy's ID.
+bool IsWebAppId(std::wstring_view id) {
+  const auto dot = id.find(L'.');
+  return dot != std::wstring_view::npos &&
+         id.substr(dot + 1).starts_with(L"_crx_");
+}
+
+bool IsWebAppId(const PROPVARIANT& pv) {
+  return pv.vt == VT_LPWSTR && pv.pwszVal && IsWebAppId(pv.pwszVal);
+}
+
+LPCWSTR MapAppId(LPCWSTR id) {
+  return id && IsWebAppId(id) ? id
+         : g_our_aumid.empty() ? id
+                               : g_our_aumid.c_str();
+}
+
+PROPVARIANT MakeAppIdVariant() {
+  PROPVARIANT pv{};
+  pv.vt = VT_LPWSTR;
+  // Points at our static string; callers must not PropVariantClear it.
+  pv.pwszVal = const_cast<wchar_t*>(g_our_aumid.c_str());
+  return pv;
+}
+
+// CLSID_ShellLink serves every .lnk the process touches, so only links whose
+// target is in this copy's directory (chrome.exe, chrome_proxy.exe) are mapped.
+bool TargetsAppDir(IShellLinkW* link) {
+  std::array<wchar_t, MAX_PATH> path{};
+  if (link->GetPath(path.data(), static_cast<int>(path.size()), nullptr, 0) !=
+      S_OK) {
+    return false;
+  }
+  ::PathRemoveFileSpecW(path.data());
+  return ::CompareStringOrdinal(path.data(), -1, GetAppDir().c_str(), -1,
+                                TRUE) == CSTR_EQUAL;
+}
+
+// Forwards to the wrapped object, which it owns one reference to. A
+// QueryInterface for anything but `Interface` reaches the wrapped object.
+template <typename Interface>
+class Wrapper : public Interface {
+ public:
+  explicit Wrapper(Interface* real) : real_(real) {}
+  virtual ~Wrapper() { real_->Release(); }
+
+  Wrapper(const Wrapper&) = delete;
+  Wrapper& operator=(const Wrapper&) = delete;
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) {
+      return E_POINTER;
+    }
+    if (riid == IID_IUnknown || riid == __uuidof(Interface)) {
+      *ppv = static_cast<Interface*>(this);
       AddRef();
       return S_OK;
     }
-    return m_inner ? m_inner->QueryInterface(riid, ppv) : E_NOINTERFACE;
-  }
-  IFACEMETHODIMP_(ULONG) AddRef() override {
-    return InterlockedIncrement(&m_ref);
-  }
-  IFACEMETHODIMP_(ULONG) Release() override {
-    ULONG r = InterlockedDecrement(&m_ref);
-    if (r == 0) delete this;
-    return r;
+    return real_->QueryInterface(riid, ppv);
   }
 
-  IFACEMETHODIMP GetCount(DWORD* c) override { return m_inner->GetCount(c); }
-  IFACEMETHODIMP GetAt(DWORD i, PROPERTYKEY* p) override {
-    return m_inner->GetAt(i, p);
+  ULONG STDMETHODCALLTYPE AddRef() override {
+    return ++ref_count_;
   }
-  IFACEMETHODIMP GetValue(REFPROPERTYKEY key, PROPVARIANT* pv) override {
-    return m_inner->GetValue(key, pv);
-  }
-  IFACEMETHODIMP SetValue(REFPROPERTYKEY key, const PROPVARIANT& pv) override {
-    // Force every window onto our AUMID so windows, process and pinned .lnk
-    // group as one icon instead of falling back to Chrome's native identity.
-    if (KeyEquals(key, PKEY_AppUserModel_ID) && !g_our_aumid.empty()) {
-      PROPVARIANT v = {};
-      v.vt = VT_LPWSTR;
-      v.pwszVal = const_cast<wchar_t*>(g_our_aumid.c_str());
-      // Do NOT PropVariantClear — pwszVal points at our string (not CoTaskMem).
-      return m_inner->SetValue(key, v);
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG count = --ref_count_;
+    if (count == 0) {
+      delete this;
     }
-    return m_inner->SetValue(key, pv);
+    return count;
   }
-  IFACEMETHODIMP Commit() override { return m_inner->Commit(); }
+
+ protected:
+  Interface* real_;
 
  private:
-  IPropertyStore* m_inner;
-  ULONG m_ref;
+  std::atomic<ULONG> ref_count_{1};
 };
+
+// Wraps a window's property store, or a .lnk's when `link` is set.
+class PropertyStoreWrapper final : public Wrapper<IPropertyStore> {
+ public:
+  PropertyStoreWrapper(IPropertyStore* real, IShellLinkW* link)
+      : Wrapper(real), link_(link) {}
+
+  ~PropertyStoreWrapper() override {
+    if (link_) {
+      link_->Release();
+    }
+  }
+
+  HRESULT STDMETHODCALLTYPE GetCount(DWORD* cProps) override {
+    return real_->GetCount(cProps);
+  }
+  HRESULT STDMETHODCALLTYPE GetAt(DWORD iProp, PROPERTYKEY* pkey) override {
+    return real_->GetAt(iProp, pkey);
+  }
+
+  // A link's mapped value is what lets Chrome's own pin migration repair a pin
+  // that an earlier version rewrote to Chrome's ID: the read no longer matches
+  // what Chrome expects, so it writes the ID again, through `SetValue`.
+  HRESULT STDMETHODCALLTYPE GetValue(REFPROPERTYKEY key,
+                                     PROPVARIANT* pv) override {
+    if (!KeyEquals(key, PKEY_AppUserModel_ID) || !Maps()) {
+      return real_->GetValue(key, pv);
+    }
+    if (SUCCEEDED(real_->GetValue(key, pv))) {
+      if (IsWebAppId(*pv)) {
+        return S_OK;
+      }
+      PropVariantClear(pv);
+    }
+    if (g_our_aumid.empty()) {
+      return S_OK;
+    }
+    *pv = MakeAppIdVariant();
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE SetValue(REFPROPERTYKEY key,
+                                     REFPROPVARIANT propvar) override {
+    if (KeyEquals(key, PKEY_AppUserModel_ID) && !IsWebAppId(propvar) &&
+        Maps() && !g_our_aumid.empty()) {
+      return real_->SetValue(key, MakeAppIdVariant());
+    }
+    return real_->SetValue(key, propvar);
+  }
+
+  HRESULT STDMETHODCALLTYPE Commit() override { return real_->Commit(); }
+
+ private:
+  bool Maps() const { return !link_ || TargetsAppDir(link_); }
+
+  IShellLinkW* link_;
+};
+
+// Chrome reaches a link's property store through IShellLink::QueryInterface
+// (base/win/shortcut.cc), so that is where the store is wrapped.
+class ShellLinkWrapper final : public Wrapper<IShellLinkW> {
+ public:
+  using Wrapper::Wrapper;
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv || riid != IID_IPropertyStore) {
+      return Wrapper::QueryInterface(riid, ppv);
+    }
+    IPropertyStore* store = nullptr;
+    HRESULT hr = real_->QueryInterface(IID_PPV_ARGS(&store));
+    if (FAILED(hr)) {
+      *ppv = nullptr;
+      return hr;
+    }
+    real_->AddRef();
+    auto* wrapper = new (std::nothrow) PropertyStoreWrapper(store, real_);
+    if (!wrapper) {
+      real_->Release();
+      *ppv = store;
+      return hr;
+    }
+    *ppv = static_cast<IPropertyStore*>(wrapper);
+    return hr;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetPath(LPWSTR pszFile,
+                                    int cch,
+                                    WIN32_FIND_DATAW* pfd,
+                                    DWORD fFlags) override {
+    return real_->GetPath(pszFile, cch, pfd, fFlags);
+  }
+  HRESULT STDMETHODCALLTYPE GetIDList(PIDLIST_ABSOLUTE* ppidl) override {
+    return real_->GetIDList(ppidl);
+  }
+  HRESULT STDMETHODCALLTYPE SetIDList(PCIDLIST_ABSOLUTE pidl) override {
+    return real_->SetIDList(pidl);
+  }
+  HRESULT STDMETHODCALLTYPE GetDescription(LPWSTR pszName, int cch) override {
+    return real_->GetDescription(pszName, cch);
+  }
+  HRESULT STDMETHODCALLTYPE SetDescription(LPCWSTR pszName) override {
+    return real_->SetDescription(pszName);
+  }
+  HRESULT STDMETHODCALLTYPE GetWorkingDirectory(LPWSTR pszDir,
+                                                int cch) override {
+    return real_->GetWorkingDirectory(pszDir, cch);
+  }
+  HRESULT STDMETHODCALLTYPE SetWorkingDirectory(LPCWSTR pszDir) override {
+    return real_->SetWorkingDirectory(pszDir);
+  }
+  HRESULT STDMETHODCALLTYPE GetArguments(LPWSTR pszArgs, int cch) override {
+    return real_->GetArguments(pszArgs, cch);
+  }
+  HRESULT STDMETHODCALLTYPE SetArguments(LPCWSTR pszArgs) override {
+    return real_->SetArguments(pszArgs);
+  }
+  HRESULT STDMETHODCALLTYPE GetHotkey(WORD* pwHotkey) override {
+    return real_->GetHotkey(pwHotkey);
+  }
+  HRESULT STDMETHODCALLTYPE SetHotkey(WORD wHotkey) override {
+    return real_->SetHotkey(wHotkey);
+  }
+  HRESULT STDMETHODCALLTYPE GetShowCmd(int* piShowCmd) override {
+    return real_->GetShowCmd(piShowCmd);
+  }
+  HRESULT STDMETHODCALLTYPE SetShowCmd(int iShowCmd) override {
+    return real_->SetShowCmd(iShowCmd);
+  }
+  HRESULT STDMETHODCALLTYPE GetIconLocation(LPWSTR pszIconPath,
+                                            int cch,
+                                            int* piIcon) override {
+    return real_->GetIconLocation(pszIconPath, cch, piIcon);
+  }
+  HRESULT STDMETHODCALLTYPE SetIconLocation(LPCWSTR pszIconPath,
+                                            int iIcon) override {
+    return real_->SetIconLocation(pszIconPath, iIcon);
+  }
+  HRESULT STDMETHODCALLTYPE SetRelativePath(LPCWSTR pszPathRel,
+                                            DWORD dwReserved) override {
+    return real_->SetRelativePath(pszPathRel, dwReserved);
+  }
+  HRESULT STDMETHODCALLTYPE Resolve(HWND hwnd, DWORD fFlags) override {
+    return real_->Resolve(hwnd, fFlags);
+  }
+  HRESULT STDMETHODCALLTYPE SetPath(LPCWSTR pszFile) override {
+    return real_->SetPath(pszFile);
+  }
+};
+
+// `DeleteList` is not mapped, so deleting one profile's list cannot clear the
+// list that all profiles share.
+class DestinationListWrapper final : public Wrapper<ICustomDestinationList> {
+ public:
+  using Wrapper::Wrapper;
+
+  HRESULT STDMETHODCALLTYPE SetAppID(LPCWSTR pszAppID) override {
+    return real_->SetAppID(MapAppId(pszAppID));
+  }
+  HRESULT STDMETHODCALLTYPE BeginList(UINT* pcMinSlots,
+                                      REFIID riid,
+                                      void** ppv) override {
+    return real_->BeginList(pcMinSlots, riid, ppv);
+  }
+  HRESULT STDMETHODCALLTYPE AppendCategory(LPCWSTR pszCategory,
+                                           IObjectArray* poa) override {
+    return real_->AppendCategory(pszCategory, poa);
+  }
+  HRESULT STDMETHODCALLTYPE
+  AppendKnownCategory(KNOWNDESTCATEGORY category) override {
+    return real_->AppendKnownCategory(category);
+  }
+  HRESULT STDMETHODCALLTYPE AddUserTasks(IObjectArray* poa) override {
+    return real_->AddUserTasks(poa);
+  }
+  HRESULT STDMETHODCALLTYPE CommitList() override {
+    return real_->CommitList();
+  }
+  HRESULT STDMETHODCALLTYPE GetRemovedDestinations(REFIID riid,
+                                                   void** ppv) override {
+    return real_->GetRemovedDestinations(riid, ppv);
+  }
+  HRESULT STDMETHODCALLTYPE DeleteList(LPCWSTR pszAppID) override {
+    return real_->DeleteList(pszAppID);
+  }
+  HRESULT STDMETHODCALLTYPE AbortList() override { return real_->AbortList(); }
+};
+
+template <typename T, typename Interface>
+void Wrap(void** ppv) {
+  if (auto* wrapper = new (std::nothrow) T(static_cast<Interface*>(*ppv))) {
+    *ppv = static_cast<Interface*>(wrapper);
+  }
+}
+
+static decltype(&CoCreateInstance) RealCoCreateInstance = nullptr;
+
+HRESULT WINAPI MyCoCreateInstance(REFCLSID rclsid,
+                                  LPUNKNOWN outer,
+                                  DWORD context,
+                                  REFIID riid,
+                                  LPVOID* ppv) {
+  HRESULT hr = RealCoCreateInstance(rclsid, outer, context, riid, ppv);
+  if (FAILED(hr) || outer || !ppv || !*ppv) {
+    return hr;
+  }
+  if (rclsid == __uuidof(ShellLink) && riid == __uuidof(IShellLinkW)) {
+    Wrap<ShellLinkWrapper, IShellLinkW>(ppv);
+  } else if (rclsid == __uuidof(DestinationList) &&
+             riid == __uuidof(ICustomDestinationList)) {
+    Wrap<DestinationListWrapper, ICustomDestinationList>(ppv);
+  }
+  return hr;
+}
 
 static decltype(&SHGetPropertyStoreForWindow) RealSHGetPropertyStoreForWindow =
     nullptr;
@@ -501,29 +761,30 @@ HRESULT WINAPI MySHGetPropertyStoreForWindow(HWND hwnd, REFIID riid,
                                              void** ppv) {
   HRESULT hr = RealSHGetPropertyStoreForWindow(hwnd, riid, ppv);
   if (SUCCEEDED(hr) && ppv && *ppv && riid == IID_IPropertyStore) {
-    IPropertyStore* inner = static_cast<IPropertyStore*>(*ppv);
-    IPropertyStore* wrapped = new PropertyStoreWrapper(inner);
-    inner->Release();  // wrapper holds its own ref
-    *ppv = wrapped;
+    auto* wrapper = new (std::nothrow) PropertyStoreWrapper(
+        static_cast<IPropertyStore*>(*ppv), /*link=*/nullptr);
+    if (wrapper) {
+      *ppv = static_cast<IPropertyStore*>(wrapper);
+    }
   }
   return hr;
 }
 
-// Chrome sets its process AUMID here; we pass it through and override it with
-// our own in the SetAppId worker thread.
+// Chrome sets its process AUMID here; capture its native value for diagnostics
+// and map everything (except web apps) onto our install-unique AUMID.
 static HRESULT(WINAPI* RealSetCurrentProcessExplicitAppUserModelID)(PCWSTR) =
     nullptr;
 
 HRESULT WINAPI MySetCurrentProcessExplicitAppUserModelID(PCWSTR AppID) {
   if (AppID && *AppID) SetCapturedAumid(AppID);
   return RealSetCurrentProcessExplicitAppUserModelID
-             ? RealSetCurrentProcessExplicitAppUserModelID(AppID)
+             ? RealSetCurrentProcessExplicitAppUserModelID(MapAppId(AppID))
              : E_FAIL;
 }
 
 static void InstallAumidHooks() {
   if (RealSHGetPropertyStoreForWindow &&
-      RealSetCurrentProcessExplicitAppUserModelID)
+      RealSetCurrentProcessExplicitAppUserModelID && RealCoCreateInstance)
     return;  // idempotent
   AumidCsInit();
   DetourTransactionBegin();
@@ -539,6 +800,11 @@ static void InstallAumidHooks() {
     DetourAttach(
         reinterpret_cast<PVOID*>(&RealSetCurrentProcessExplicitAppUserModelID),
         reinterpret_cast<PVOID>(MySetCurrentProcessExplicitAppUserModelID));
+  }
+  if (!RealCoCreateInstance) {
+    RealCoCreateInstance = &CoCreateInstance;
+    DetourAttach(reinterpret_cast<PVOID*>(&RealCoCreateInstance),
+                 reinterpret_cast<PVOID>(MyCoCreateInstance));
   }
   DetourTransactionCommit();
 }
