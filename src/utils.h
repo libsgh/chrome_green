@@ -135,6 +135,9 @@ void LaunchCommands(const std::wstring& get_commands, DWORD wait_ms = 0);
 // Returns the Chrome root window under `pt`, or nullptr when the window
 // there is not part of Chrome.
 [[nodiscard]] HWND GetChromeRootWindowAt(POINT pt);
+// Wait for the short-lived Portable() relaunch launcher (our parent process)
+// to exit so it releases the config port before we reserve it.
+void WaitForParentLauncherExit();
 // True when another process under this installation's AppDir is still alive.
 // Windows spawns a short-lived chrome.exe when an external app opens a URL:
 // it forwards the command line to the existing browser and exits. That process

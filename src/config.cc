@@ -77,6 +77,41 @@ void Config::LoadConfig() {
   else
     cg_data_root_.reset();
   translate_key_ = GetIniString(L"general", L"translate_key", L"");
+  translate_.enabled =
+      ::GetPrivateProfileIntW(L"translate", L"enabled", 1,
+                              GetIniPath().c_str()) != 0;
+  translate_.provider = GetIniString(L"translate", L"provider", L"microsoft");
+  if (translate_.provider != L"bilibili" &&
+      translate_.provider != L"mymemory" &&
+      translate_.provider != L"custom" && translate_.provider != L"ai") {
+    translate_.provider = L"microsoft";
+  }
+  translate_.fallback =
+      ::GetPrivateProfileIntW(L"translate", L"fallback", 0,
+                              GetIniPath().c_str()) != 0;
+  translate_.api_key = GetIniString(L"translate", L"api_key", L"");
+  translate_.ai_url = GetIniString(
+      L"translate", L"ai_url", L"https://api.openai.com/v1/chat/completions");
+  translate_.ai_model = GetIniString(L"translate", L"ai_model", L"gpt-4o-mini");
+  translate_.custom_url = GetIniString(L"translate", L"custom_url", L"");
+  translate_.custom_method =
+      GetIniString(L"translate", L"custom_method", L"POST");
+  translate_.custom_headers = GetIniString(
+      L"translate", L"custom_headers", L"Content-Type: application/json");
+  translate_.custom_body = GetIniString(
+      L"translate", L"custom_body",
+      L"{\"text\":\"{text}\",\"from\":\"{from}\",\"to\":\"{to}\"}");
+  translate_.custom_result_path =
+      GetIniString(L"translate", L"custom_result_path", L"");
+  translate_.use_cors_proxy =
+      ::GetPrivateProfileIntW(L"translate", L"use_cors_proxy", 0,
+                              GetIniPath().c_str()) != 0;
+  translate_.cors_proxy_url =
+      GetIniString(L"translate", L"cors_proxy_url",
+                   L"https://corsproxy.io/?url={url}");
+  translate_.log_text =
+      ::GetPrivateProfileIntW(L"translate", L"log_text", 0,
+                              GetIniPath().c_str()) != 0;
   boss_key_ = GetIniString(L"general", L"boss_key", L"");
   open_new_window_ = GetIniString(L"general", L"open_new_window", L"");
   open_url_group_ = GetIniString(L"general", L"open_url_group", L"");
@@ -372,6 +407,43 @@ language=auto
 ; 按键同老板键；命令ID 见 chromium chrome_command_ids.h
 ; 示例：F2=Ctrl+PageUp（F2 切换上一个标签页）
 ; 示例：Alt+Shift+S=command:40015（打开设置）
+
+[translate]
+; 网页翻译：开启后用本地 element.js 替换 Google 翻译脚本，需重启 Chrome 生效
+; 0 关闭（回退 Google 原生脚本），1 开启（默认）
+enabled=1
+; 翻译服务：microsoft=微软免费端点(默认，无需 key) / bilibili=B站 Index Translate(无需 key)
+; / mymemory=MyMemory(无需 key) / custom=自定义 HTTP 接口 / ai=OpenAI 兼容大模型接口
+provider=microsoft
+; 失败自动回退：0 关闭（默认），1 开启。主服务失败或返回空时依次尝试其他免 key 服务
+fallback=0
+; ai / custom 共用的密钥（microsoft / bilibili / mymemory 留空）
+api_key=
+; ai 接口地址与模型（OpenAI 兼容 /v1/chat/completions，可填 DeepSeek、Ollama 等）
+ai_url=https://api.openai.com/v1/chat/completions
+ai_model=gpt-4o-mini
+; custom 自定义接口：占位符 {text} {from} {to} 会被 JSON 转义后替换
+custom_url=
+custom_method=POST
+; 每行一个请求头，例如 Content-Type: application/json
+custom_headers=Content-Type: application/json
+custom_body={"text":"{text}","from":"{from}","to":"{to}"}
+; 返回 JSON 中译文的路径，点号分隔，数字为数组下标，例如 0.translations.0.text
+custom_result_path=
+; URL 也支持 {text} {from} {to} 占位符（自动 URL 编码）。示例：
+;   谷歌免费：custom_url=https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&q={text}&sl={from}&tl={to}
+;             custom_method=GET   custom_result_path=0.0.0
+;   MyMemory：custom_url=https://api.mymemory.translated.net/get?q={text}&langpair={from}|{to}
+;             custom_method=GET   custom_result_path=responseData.translatedText
+; CORS 代理：默认 0 不走代理。开启后 custom / ai 请求经代理转发，规避目标接口的跨域限制。
+; 代理地址支持占位符 {url}（编码后的目标 URL）与 {rawurl}（原始 URL），例如：
+;   https://corsproxy.io/?url={url}   /   https://api.allorigins.win/raw?url={url}
+; 注意：密钥会随请求经过代理，请仅使用可信代理。
+use_cors_proxy=0
+cors_proxy_url=https://corsproxy.io/?url={url}
+; 日志脱敏：默认 0 只记录长度/语言/状态，不把选中原文或译文写入日志；
+; 1 = 排障时记录原文（可能包含敏感文本，请勿长期开启）
+log_text=0
 
 [update]
 ; 更新通道：stable / beta / dev / canary

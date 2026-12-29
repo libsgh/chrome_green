@@ -15,6 +15,7 @@
 #include "detours.h"
 #include "diaglog.h"
 #include "hosts_manager.h"
+#include "httpserver.h"
 #include "utils.h"
 
 namespace {
@@ -263,6 +264,40 @@ std::wstring GetCommand(LPWSTR param) {
   main_args.insert(main_args.end(), parsed_config_args.begin(),
                    parsed_config_args.end());
 
+  // Page translation: point Chromium's TranslateScript at our local shim so
+  // the configured provider (Microsoft by default) is used instead of Google.
+  const auto& translate = config.GetTranslateConfig();
+  if (translate.enabled) {
+    const std::wstring origin = L"http://127.0.0.1:" +
+                                std::to_wstring(ReserveConfigServerPort()) +
+                                L"/";
+    bool has_script = false;
+    bool has_origin = false;
+    for (const auto& a : main_args) {
+      if (a.starts_with(L"--translate-script-url=") ||
+          a == L"--translate-script-url") {
+        has_script = true;
+      }
+      if (a.starts_with(L"--translate-security-origin=") ||
+          a == L"--translate-security-origin") {
+        has_origin = true;
+      }
+    }
+    if (!has_script) {
+      main_args.push_back(L"--translate-script-url=" + origin +
+                          L"translate/element.js");
+    }
+    if (!has_origin) {
+      main_args.push_back(L"--translate-security-origin=" + origin);
+    }
+    AppendTranslateLog("launch: injected --translate-script-url=" +
+                       WStringToUtf8(origin) + "translate/element.js" +
+                       (has_script ? " (script override already present)" : "") +
+                       (has_origin ? " (origin override already present)" : ""));
+  } else {
+    AppendTranslateLog("launch: translation disabled, no script override injected");
+  }
+
   // Ensure --portable is present exactly once (it may already be on the line
   // when we are launched from a pinned item / shortcut).
   bool has_portable = false;
@@ -302,12 +337,13 @@ std::wstring GetCommand(LPWSTR param) {
   }
 
   // Inject --test-type to suppress the "unsupported command-line flag" infobar
-  // (e.g. from --host-resolver-rules). Auto-enabled whenever domain mapping is
-  // on (that switch always triggers the warning); also opt-in via the explicit
-  // config switch. Has side effects (some security/warning UIs, including
-  // certificate-error prompts, are muted). Guarded against a user-supplied
-  // duplicate switch.
-  if (config.IsSuppressCmdlineWarning() || config.IsResolverEnabled()) {
+  // (e.g. from --host-resolver-rules / --translate-script-url). Auto-enabled
+  // whenever domain mapping or translation enhancement is on; also opt-in via
+  // the explicit config switch. Has side effects (some security/warning UIs,
+  // including certificate-error prompts, are muted). Guarded against a
+  // user-supplied duplicate switch.
+  if (config.IsSuppressCmdlineWarning() || config.IsResolverEnabled() ||
+      translate.enabled) {
     bool has_test_type = false;
     for (const auto& a : processed.final_args) {
       if (a == L"--test-type" || a.starts_with(L"--test-type=")) {

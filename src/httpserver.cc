@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
@@ -28,6 +29,8 @@
 #include "updater.h"
 #include "utils.h"
 #include "version.h"
+#include "translate_shim.h"
+#include "contextualtranslate.h"
 #include "web_content.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -74,6 +77,7 @@ struct HttpRequest {
   std::string path;
   std::string body;
   std::string content_type;
+  std::string discourse_context;
 };
 
 // Parse an HTTP request from raw bytes.
@@ -96,6 +100,27 @@ bool ParseRequest(const std::string& raw, HttpRequest& req) {
   req.method = request_line.substr(0, sp1);
   req.path = request_line.substr(sp1 + 1, sp2 - sp1 - 1);
 
+  // Extract X-Additional-Discourse-Context (base64url protobuf carrying the
+  // selected text for Chrome's contextual-search / selection translation).
+  {
+    constexpr char kName[] = "X-Additional-Discourse-Context";
+    constexpr size_t kNameLen = sizeof(kName) - 1;
+    size_t pos = 0;
+    while (pos < header.size()) {
+      size_t end = header.find("\r\n", pos);
+      if (end == std::string::npos) end = header.size();
+      if (end - pos > kNameLen &&
+          ::_strnicmp(header.data() + pos, kName, kNameLen) == 0 &&
+          header[pos + kNameLen] == ':') {
+        size_t v = pos + kNameLen + 1;
+        while (v < end && header[v] == ' ') ++v;
+        req.discourse_context = header.substr(v, end - v);
+        break;
+      }
+      pos = end + 2;
+    }
+  }
+
   // Parse Content-Type
   std::string lower_header = header;
   std::transform(lower_header.begin(), lower_header.end(),
@@ -110,6 +135,30 @@ bool ParseRequest(const std::string& raw, HttpRequest& req) {
   }
 
   return true;
+}
+
+// Decode percent-escapes in a query component ('+' stays literal).
+static std::string UrlDecode(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size()) {
+      auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      };
+      int hi = hex(s[i + 1]), lo = hex(s[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back((char)((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(s[i]);
+  }
+  return out;
 }
 
 // --- JSON response helpers ---
@@ -206,6 +255,23 @@ std::string GetConfigJson() {
   ss << "\"launch_on_exit\":\"" << JsonEscape(WStringToUtf8(config.GetLaunchOnExit())) << "\",";
   ss << "\"translate_key\":\"" << JsonEscape(WStringToUtf8(config.GetTranslateKey())) << "\",";
   ss << "\"boss_key\":\"" << JsonEscape(WStringToUtf8(config.GetBossKey())) << "\",";
+  // --- page translation ([translate]) ---
+  {
+    const auto& tr = config.GetTranslateConfig();
+    ss << "\"translate_enabled\":" << (tr.enabled ? "true" : "false") << ",";
+    ss << "\"translate_provider\":\"" << JsonEscape(WStringToUtf8(tr.provider)) << "\",";
+    ss << "\"translate_fallback\":" << (tr.fallback ? "true" : "false") << ",";
+    ss << "\"translate_api_key\":\"" << JsonEscape(WStringToUtf8(tr.api_key)) << "\",";
+    ss << "\"translate_ai_url\":\"" << JsonEscape(WStringToUtf8(tr.ai_url)) << "\",";
+    ss << "\"translate_ai_model\":\"" << JsonEscape(WStringToUtf8(tr.ai_model)) << "\",";
+    ss << "\"translate_custom_url\":\"" << JsonEscape(WStringToUtf8(tr.custom_url)) << "\",";
+    ss << "\"translate_custom_method\":\"" << JsonEscape(WStringToUtf8(tr.custom_method)) << "\",";
+    ss << "\"translate_custom_headers\":\"" << JsonEscape(WStringToUtf8(tr.custom_headers)) << "\",";
+    ss << "\"translate_custom_body\":\"" << JsonEscape(WStringToUtf8(tr.custom_body)) << "\",";
+    ss << "\"translate_custom_result_path\":\"" << JsonEscape(WStringToUtf8(tr.custom_result_path)) << "\",";
+    ss << "\"translate_use_cors_proxy\":" << (tr.use_cors_proxy ? "true" : "false") << ",";
+    ss << "\"translate_cors_proxy_url\":\"" << JsonEscape(WStringToUtf8(tr.cors_proxy_url)) << "\",";
+  }
   // --- action hotkeys (open new window / batch-open URL group) ---
   ss << "\"open_new_window\":\"" << JsonEscape(WStringToUtf8(config.GetOpenNewWindowHotkey())) << "\",";
   ss << "\"open_url_group\":\"" << JsonEscape(WStringToUtf8(config.GetOpenUrlGroupHotkey())) << "\",";
@@ -255,6 +321,36 @@ std::string GetConfigJson() {
   }
   ss << "}";
   return ss.str();
+}
+
+std::string GetTranslateConfigJson() {
+  const auto& c = config.GetTranslateConfig();
+  std::ostringstream ss;
+  ss << "{";
+  ss << "\"enabled\":" << (c.enabled ? "true" : "false") << ",";
+  ss << "\"log_port\":" << GetConfigServerPort() << ",";
+  ss << "\"provider\":\"" << JsonEscape(WStringToUtf8(c.provider)) << "\",";
+  ss << "\"fallback\":" << (c.fallback ? "true" : "false") << ",";
+  ss << "\"api_key\":\"" << JsonEscape(WStringToUtf8(c.api_key)) << "\",";
+  ss << "\"ai_url\":\"" << JsonEscape(WStringToUtf8(c.ai_url)) << "\",";
+  ss << "\"ai_model\":\"" << JsonEscape(WStringToUtf8(c.ai_model)) << "\",";
+  ss << "\"custom_url\":\"" << JsonEscape(WStringToUtf8(c.custom_url)) << "\",";
+  ss << "\"custom_method\":\"" << JsonEscape(WStringToUtf8(c.custom_method)) << "\",";
+  ss << "\"custom_headers\":\"" << JsonEscape(WStringToUtf8(c.custom_headers)) << "\",";
+  ss << "\"custom_body\":\"" << JsonEscape(WStringToUtf8(c.custom_body)) << "\",";
+  ss << "\"custom_result_path\":\""
+     << JsonEscape(WStringToUtf8(c.custom_result_path)) << "\",";
+  ss << "\"use_cors_proxy\":" << (c.use_cors_proxy ? "true" : "false") << ",";
+  ss << "\"cors_proxy_url\":\""
+     << JsonEscape(WStringToUtf8(c.cors_proxy_url)) << "\",";
+  ss << "\"log_text\":" << (c.log_text ? "true" : "false");
+  ss << "}";
+  return ss.str();
+}
+
+std::string GetTranslateScript() {
+  return "var CG_TRANSLATE_CONFIG = " + GetTranslateConfigJson() + ";\n" +
+         GetTranslateShimJs();
 }
 
 // Build the JSON for the domain-mapping (域名映射) config page: global config,
@@ -360,13 +456,26 @@ static std::string JsonUnescape(std::string s) {
   return out;
 }
 
+// Find the closing quote of a JSON string value, skipping backslash-escaped
+// quotes (e.g. custom_body={"text":"{text}"} arrives as {\"text\":\"...\"}).
+static size_t FindJsonStringEnd(const std::string& json, size_t start) {
+  for (size_t i = start; i < json.size(); ++i) {
+    if (json[i] == '\\') {
+      ++i;  // skip the escaped character
+      continue;
+    }
+    if (json[i] == '"') return i;
+  }
+  return std::string::npos;
+}
+
 // Simple JSON string value extraction (with JSON unescaping applied)
 std::string JsonGetString(const std::string& json, const std::string& key) {
   std::string pattern = "\"" + key + "\":\"";
   auto s = json.find(pattern);
   if (s == std::string::npos) return "";
   s += pattern.length();
-  auto e = json.find('"', s);
+  auto e = FindJsonStringEnd(json, s);
   if (e == std::string::npos) return "";
   return JsonUnescape(json.substr(s, e - s));
 }
@@ -387,6 +496,32 @@ int JsonGetInt(const std::string& json, const std::string& key) {
   char* end = nullptr;
   long val = strtol(json.substr(s).c_str(), &end, 10);
   return (end != json.substr(s).c_str()) ? (int)val : 0;
+}
+
+// Translation diagnostics go to a dedicated file, independent of the
+// debug_log switch, so a failed translation can always be investigated.
+// Keep it small: truncate once it grows past 512 KB.
+static void AppendTranslateLogInternal(const std::string& line) {
+  SYSTEMTIME st{};
+  ::GetLocalTime(&st);
+  char ts[32];
+  ::snprintf(ts, sizeof(ts), "[%02d:%02d:%02d.%03d] ",
+             st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+  std::string entry = std::string(ts) + line + "\r\n";
+
+  std::wstring path = GetAppDir() + L"\\ChromeGreen_Translate.log";
+  HANDLE h = ::CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+  if (h == INVALID_HANDLE_VALUE) return;
+  LARGE_INTEGER size{};
+  if (::GetFileSizeEx(h, &size) && size.QuadPart > 512 * 1024) {
+    ::SetFilePointerEx(h, LARGE_INTEGER{}, nullptr, FILE_BEGIN);
+    ::SetEndOfFile(h);
+  }
+  DWORD written = 0;
+  ::WriteFile(h, entry.data(), (DWORD)entry.size(), &written, nullptr);
+  ::CloseHandle(h);
 }
 
 // --- HTTP response builder ---
@@ -411,6 +546,7 @@ std::string BuildResponse(int status, const std::string& content_type,
   ss << "Access-Control-Allow-Origin: *\r\n";
   ss << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
   ss << "Access-Control-Allow-Headers: Content-Type, Authorization\r\n";
+  ss << "Access-Control-Allow-Private-Network: true\r\n";
   ss << extra_headers;
   ss << "\r\n";
   ss << body;
@@ -436,6 +572,118 @@ std::string HandleRequest(const HttpRequest& req) {
                          "Cache-Control: no-store, no-cache, must-revalidate\r\n"
                          "Pragma: no-cache\r\n"
                          "Expires: 0\r\n");
+  }
+
+  // Contextual-search (selection right-click translate) redirected here by
+  // PatchContextualSearchTemplate(). Chrome reads the translated text from the
+  // `caption` field of this XSSI JSON response.
+  if (req.method == "GET" && req.path.rfind("/?", 0) == 0 &&
+      !req.discourse_context.empty()) {
+    auto get_query = [&](const std::string& key) -> std::string {
+      const size_t q = req.path.find('?');
+      if (q == std::string::npos) return "";
+      const std::string params = req.path.substr(q + 1);
+      const std::string needle = key + "=";
+      size_t pos = 0;
+      while (pos < params.size()) {
+        size_t amp = params.find('&', pos);
+        if (amp == std::string::npos) amp = params.size();
+        const std::string part = params.substr(pos, amp - pos);
+        if (part.rfind(needle, 0) == 0) {
+          return UrlDecode(part.substr(needle.size()));
+        }
+        pos = amp + 1;
+      }
+      return "";
+    };
+
+    // Only Chrome's selection-translation contextual search (ctxs=3) is ours;
+    // leave other contextual-search requests without a translation caption.
+    const std::string ctxs = get_query("ctxs");
+    if (ctxs != "3") {
+      AppendTranslateLogInternal(
+          "contextualsearch: ignored non-translate request ctxs=" + ctxs +
+          " header_bytes=" + std::to_string(req.discourse_context.size()));
+      return BuildResponse(200, "application/json; charset=utf-8",
+                           ")]}'\n{}\n", "Cache-Control: no-store\r\n");
+    }
+
+    const auto& tr = config.GetTranslateConfig();
+    std::string selected;
+    if (!DecodeDiscourseSelection(req.discourse_context, selected)) {
+      AppendTranslateLogInternal(
+          "contextualsearch: query=" + req.path + " header_bytes=" +
+          std::to_string(req.discourse_context.size()) +
+          (tr.log_text ? " header=" + req.discourse_context : "") +
+          " (no selection decoded)");
+      return BuildResponse(200, "application/json; charset=utf-8",
+                           ")]}'\n{}\n", "Cache-Control: no-store\r\n");
+    }
+    const std::string from = get_query("tlitesl");
+    const std::string to = get_query("tlitetl");
+    const std::string translated = TranslateSelectionText(selected, from, to);
+    auto q = [](const std::string& s) {
+      return "\"" + JsonEscape(s) + "\"";
+    };
+    const std::string body = ")]}'\n{\"caption\":" + q(translated) +
+                             ",\"display_text\":" + q(translated) +
+                             ",\"search_term\":" + q(translated) +
+                             ",\"selected_text\":" + q(selected) +
+                             ",\"resolved_term\":" + q(selected) +
+                             ",\"lang\":" + q(from) +
+                             ",\"prevent_preload\":\"1\"}\n";
+    if (tr.log_text) {
+      AppendTranslateLogInternal("contextualsearch: selected=" + selected +
+                                 " from=" + from + " to=" + to +
+                                 " -> " + translated.substr(0, 120));
+    } else {
+      AppendTranslateLogInternal(
+          "contextualsearch: selected_bytes=" +
+          std::to_string(selected.size()) + " from=" + from + " to=" + to +
+          " translated_bytes=" + std::to_string(translated.size()) +
+          (translated == selected ? " (fallback)" : ""));
+    }
+    return BuildResponse(200, "application/json; charset=utf-8", body,
+                         "Cache-Control: no-store\r\n");
+  }
+
+  // Translation element script, fetched by Chromium's TranslateScript.
+  // Chromium appends query params (?cb=..., ?clc=..., ?jlc=..., ?ef=..., ?hl=),
+  // so match on the path prefix and ignore everything after '?'.
+  if (req.method == "GET" &&
+      (req.path == "/translate/element.js" ||
+       req.path.rfind("/translate/element.js?", 0) == 0)) {
+    const auto& tr = config.GetTranslateConfig();
+    AppendTranslateLogInternal("element.js requested: provider=" +
+                       WStringToUtf8(tr.provider) +
+                       " enabled=" + (tr.enabled ? "1" : "0") +
+                       " cors_proxy=" + (tr.use_cors_proxy ? "1" : "0") +
+                       " query=" + (req.path.find('?') != std::string::npos
+                                      ? req.path.substr(req.path.find('?'))
+                                      : std::string("<none>")));
+    return BuildResponse(200, "application/javascript; charset=utf-8",
+                         GetTranslateScript(),
+                         "Cache-Control: no-store, no-cache, must-revalidate\r\n");
+  }
+
+  // Live translation settings for the injected shim. Chromium caches
+  // element.js, so the shim fetches this before translating to pick up
+  // config-page edits without a Chrome restart.
+  if (req.method == "GET" &&
+      req.path.rfind("/api/translate/config", 0) == 0) {
+    return BuildResponse(200, "application/json; charset=utf-8",
+                         GetTranslateConfigJson(),
+                         "Cache-Control: no-store\r\n");
+  }
+
+  // Browser-side shim diagnostics via a GET beacon (?msg=), which works even
+  // when a page's CSP blocks cross-origin POST/fetch.
+  if (req.method == "GET" && req.path.rfind("/api/translate/log", 0) == 0) {
+    std::string msg;
+    const auto q = req.path.find("?msg=");
+    if (q != std::string::npos) msg = UrlDecode(req.path.substr(q + 5));
+    if (!msg.empty()) AppendTranslateLogInternal("[page] " + msg);
+    return BuildResponse(200, "application/json", "{\"ok\":true}");
   }
 
   // API: get status
@@ -493,6 +741,36 @@ std::string HandleRequest(const HttpRequest& req) {
     bool open_config_after_update = JsonGetBool(req.body, "open_config_after_update");
     bool fix_taskbar_menu = JsonGetBool(req.body, "fix_taskbar_menu");
     std::string key_mappings = JsonGetString(req.body, "key_mappings");
+
+    // --- page translation ([translate]) ---
+    // Only write when the translation fields are actually present, so partial
+    // config posts from older clients can't wipe an existing translation setup.
+    const bool has_translate = req.body.find("\"translate_provider\"") != std::string::npos;
+    const bool was_translate_enabled = config.GetTranslateConfig().enabled;
+    bool translate_enabled =
+        req.body.find("\"translate_enabled\"") != std::string::npos
+            ? JsonGetBool(req.body, "translate_enabled")
+            : was_translate_enabled;
+    std::string translate_provider = JsonGetString(req.body, "translate_provider");
+    if (translate_provider != "bilibili" &&
+        translate_provider != "mymemory" &&
+        translate_provider != "custom" && translate_provider != "ai") {
+      translate_provider = "microsoft";
+    }
+    bool translate_fallback =
+        req.body.find("\"translate_fallback\"") != std::string::npos
+            ? JsonGetBool(req.body, "translate_fallback")
+            : config.GetTranslateConfig().fallback;
+    std::string translate_api_key = JsonGetString(req.body, "translate_api_key");
+    std::string translate_ai_url = JsonGetString(req.body, "translate_ai_url");
+    std::string translate_ai_model = JsonGetString(req.body, "translate_ai_model");
+    std::string translate_custom_url = JsonGetString(req.body, "translate_custom_url");
+    std::string translate_custom_method = JsonGetString(req.body, "translate_custom_method");
+    std::string translate_custom_headers = JsonGetString(req.body, "translate_custom_headers");
+    std::string translate_custom_body = JsonGetString(req.body, "translate_custom_body");
+    std::string translate_custom_result_path = JsonGetString(req.body, "translate_custom_result_path");
+    bool translate_use_cors_proxy = JsonGetBool(req.body, "translate_use_cors_proxy");
+    std::string translate_cors_proxy_url = JsonGetString(req.body, "translate_cors_proxy_url");
 
     // --- tabs (ported from chrome_plus tabbookmark) ---
     int keep_last_tab = JsonGetInt(req.body, "keep_last_tab");
@@ -605,6 +883,42 @@ std::string HandleRequest(const HttpRequest& req) {
         open_config_after_update ? L"1" : L"0", GetIniPath().c_str());
     WritePrivateProfileStringW(L"general", L"fix_taskbar_menu",
         fix_taskbar_menu ? L"1" : L"0", GetIniPath().c_str());
+
+    if (has_translate) {
+      WritePrivateProfileStringW(L"translate", L"enabled",
+          translate_enabled ? L"1" : L"0", GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"provider",
+          Utf8ToWstring(translate_provider).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"fallback",
+          translate_fallback ? L"1" : L"0", GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"api_key",
+          Utf8ToWstring(translate_api_key).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"ai_url",
+          Utf8ToWstring(translate_ai_url).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"ai_model",
+          Utf8ToWstring(translate_ai_model).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"custom_url",
+          Utf8ToWstring(translate_custom_url).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"custom_method",
+          Utf8ToWstring(translate_custom_method).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"custom_headers",
+          Utf8ToWstring(translate_custom_headers).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"custom_body",
+          Utf8ToWstring(translate_custom_body).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"custom_result_path",
+          Utf8ToWstring(translate_custom_result_path).c_str(), GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"use_cors_proxy",
+          translate_use_cors_proxy ? L"1" : L"0", GetIniPath().c_str());
+      WritePrivateProfileStringW(L"translate", L"cors_proxy_url",
+          Utf8ToWstring(translate_cors_proxy_url).c_str(), GetIniPath().c_str());
+      if (was_translate_enabled != translate_enabled) {
+        AppendTranslateLogInternal(
+            translate_enabled
+                ? "config: [translate] enabled=1 saved; restart Chrome to activate"
+                : "config: [translate] enabled=0 saved; restart Chrome to "
+                  "restore native page translation and contextual search");
+      }
+    }
 
     // --- tabs section (ported from chrome_plus tabbookmark) ---
     WritePrivateProfileStringW(L"tabs", L"keep_last_tab",
@@ -1461,6 +1775,10 @@ void ServerThread() {
 }
 
 }  // namespace
+
+void AppendTranslateLog(const std::string& line) {
+  AppendTranslateLogInternal(line);
+}
 
 int ReserveConfigServerPort() {
   if (g_config_port != 0) return g_config_port;  // already reserved

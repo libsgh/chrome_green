@@ -189,6 +189,7 @@ import ResolverTab from "./components/tabs/ResolverTab.vue";
 import SettingsTab from "./components/tabs/SettingsTab.vue";
 import StatusTab from "./components/tabs/StatusTab.vue";
 import TabsTab from "./components/tabs/TabsTab.vue";
+import TranslateTab from "./components/tabs/TranslateTab.vue";
 import { t } from "./i18n.js";
 import { useStore } from "./store.js";
 
@@ -216,6 +217,7 @@ const tabMap = {
   status: StatusTab,
   settings: SettingsTab,
   hotkeys: HotkeysTab,
+  translate: TranslateTab,
   resolver: ResolverTab,
   tabs: TabsTab,
   logs: LogsTab,

@@ -477,12 +477,77 @@ UINT ParseHotkeys(std::wstring_view keys, bool no_repeat) {
   return MAKELPARAM(modifiers, virtual_key);
 }
 
+namespace {
+
+DWORD GetParentProcessId() {
+  const DWORD self_pid = ::GetCurrentProcessId();
+  const HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) {
+    return 0;
+  }
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  DWORD parent_pid = 0;
+  if (::Process32FirstW(snap, &entry)) {
+    do {
+      if (entry.th32ProcessID == self_pid) {
+        parent_pid = entry.th32ParentProcessID;
+        break;
+      }
+    } while (::Process32NextW(snap, &entry));
+  }
+  ::CloseHandle(snap);
+  return parent_pid;
+}
+
+// Prefix match, not just AppDir\chrome.exe: Chrome may run from a versioned
+// subdirectory (e.g. <AppDir>\<version>\chrome.exe).
+bool IsInstallChromeProcess(DWORD pid, const std::wstring& app_dir) {
+  HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process) {
+    return false;
+  }
+  wchar_t path[MAX_PATH];
+  DWORD size = MAX_PATH;
+  const BOOL ok = ::QueryFullProcessImageNameW(process, 0, path, &size);
+  ::CloseHandle(process);
+  if (!ok || size == 0) {
+    return false;
+  }
+  const std::wstring_view image(path, size);
+  return image.size() > app_dir.size() &&
+         ::_wcsnicmp(image.data(), app_dir.c_str(), app_dir.size()) == 0 &&
+         image[app_dir.size()] == L'\\';
+}
+
+}  // namespace
+
+void WaitForParentLauncherExit() {
+  const std::wstring app_dir = GetAppDir();
+  const DWORD parent_pid = GetParentProcessId();
+  if (app_dir.empty() || parent_pid == 0 ||
+      parent_pid == ::GetCurrentProcessId() ||
+      !IsInstallChromeProcess(parent_pid, app_dir)) {
+    return;
+  }
+  // Portable() relaunches chrome.exe with --portable and exits immediately.
+  // Wait briefly for that launcher to exit before reserving the config port:
+  // otherwise it may still hold the base port while building the relaunch
+  // command line, pushing the browser onto a shifted port that no longer
+  // matches the --translate-script-url injected by the launcher.
+  if (HANDLE parent = ::OpenProcess(SYNCHRONIZE, FALSE, parent_pid)) {
+    ::WaitForSingleObject(parent, 1000);
+    ::CloseHandle(parent);
+  }
+}
+
 bool HasOtherInstallChromeRunning() {
   const DWORD self_pid = ::GetCurrentProcessId();
   const std::wstring app_dir = GetAppDir();
   if (app_dir.empty()) {
     return false;
   }
+  const DWORD parent_pid = GetParentProcessId();
 
   const HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snap == INVALID_HANDLE_VALUE) {
@@ -494,27 +559,14 @@ bool HasOtherInstallChromeRunning() {
   bool found = false;
   if (::Process32FirstW(snap, &entry)) {
     do {
-      if (entry.th32ProcessID == self_pid) {
+      // Our direct parent is the short-lived Portable() launcher, not another
+      // browser instance. Counting it made InitUpdater() skip
+      // StartHttpServer(), leaving the config page with ERR_CONNECTION_REFUSED.
+      if (entry.th32ProcessID == self_pid ||
+          entry.th32ProcessID == parent_pid) {
         continue;
       }
-      HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                                     entry.th32ProcessID);
-      if (!process) {
-        continue;
-      }
-      wchar_t path[MAX_PATH];
-      DWORD size = MAX_PATH;
-      const BOOL ok = ::QueryFullProcessImageNameW(process, 0, path, &size);
-      ::CloseHandle(process);
-      if (!ok || size == 0) {
-        continue;
-      }
-      const std::wstring_view image(path, size);
-      // Prefix match, not just AppDir\chrome.exe: Chrome may run from a
-      // versioned subdirectory (e.g. <AppDir>\<version>\chrome.exe).
-      if (image.size() > app_dir.size() &&
-          ::_wcsnicmp(image.data(), app_dir.c_str(), app_dir.size()) == 0 &&
-          image[app_dir.size()] == L'\\') {
+      if (IsInstallChromeProcess(entry.th32ProcessID, app_dir)) {
         found = true;
         break;
       }

@@ -105,6 +105,14 @@
 
         <!-- Update Proxy -->
         <section v-show="activeGroup === 'proxy'" class="space-y-5">
+          <div
+            class="flex items-start gap-3 rounded-lg border border-[hsl(var(--warning))]/40 bg-[hsl(var(--warning))]/10 px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))]">
+            <span
+              class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--warning))] text-xs font-bold text-white">
+              !
+            </span>
+            <span>{{ t("proxy_deprecation_warning") }}</span>
+          </div>
           <div class="setting-row">
             <div class="setting-label-group">
               <label class="setting-label">{{ t("proxy_type") }}</label>

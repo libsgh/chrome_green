@@ -13,6 +13,7 @@
 #include "actionhotkey.h"
 #include "appid.h"
 #include "config.h"
+#include "contextualsearch.h"
 #include "dragdrop.h"
 #include "green.h"
 #include "hijack.h"
@@ -155,6 +156,10 @@ void InstallExitProcessHook() {
 }  // namespace
 
 void ChromeGreen() {
+  // Let the Portable() launcher exit before reserving the config port, so the
+  // HTTP server binds the same port baked into --translate-script-url.
+  WaitForParentLauncherExit();
+
   // Force Chrome's AppUserModelID to our install-unique id and register the
   // matching icon, so the taskbar button groups with pinned shortcuts.
   SetAppId();
@@ -199,6 +204,13 @@ void ChromeGreen() {
   // Runs after ReserveConfigServerPort() so the baked config URL matches the
   // port the HTTP server will bind.
   PatchAboutPage();
+
+  // Redirect contextual-search (selection right-click translate) to our local
+  // server. Runs after ReserveConfigServerPort() so the patched URL carries
+  // the same port the HTTP server will bind.
+  if (config.GetTranslateConfig().enabled) {
+    PatchContextualSearchTemplate();
+  }
 
   // Suppress Chrome's false "out of date" upgrade notification.
   SuppressFalseUpgradeNotification();

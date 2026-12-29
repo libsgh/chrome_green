@@ -69,6 +69,20 @@ const settings = reactive({
   launch_on_startup: "",
   launch_on_exit: "",
   translate_key: "",
+  // page translation ([translate])
+  translate_enabled: true,
+  translate_provider: "microsoft",
+  translate_fallback: false,
+  translate_api_key: "",
+  translate_ai_url: "https://api.openai.com/v1/chat/completions",
+  translate_ai_model: "gpt-4o-mini",
+  translate_custom_url: "",
+  translate_custom_method: "POST",
+  translate_custom_headers: "Content-Type: application/json",
+  translate_custom_body: '{"text":"{text}","from":"{from}","to":"{to}"}',
+  translate_custom_result_path: "",
+  translate_use_cors_proxy: false,
+  translate_cors_proxy_url: "https://corsproxy.io/?url={url}",
   boss_key: "",
   // action hotkeys (open new window / batch-open URL group)
   open_new_window: "",
@@ -156,8 +170,9 @@ const allTabs = [
   { id: "status", label: "nav_status", icon: "status" },
   { id: "settings", label: "nav_settings", icon: "settings" },
   { id: "hotkeys", label: "nav_hotkeys", icon: "keyboard" },
-  { id: "resolver", label: "nav_resolver", icon: "dns" },
   { id: "tabs", label: "nav_tabs", icon: "tabs" },
+  { id: "translate", label: "nav_translate", icon: "globe" },
+  { id: "resolver", label: "nav_resolver", icon: "dns" },
   { id: "logs", label: "nav_logs", icon: "logs" },
   { id: "other", label: "nav_other", icon: "sliders" },
 ];
@@ -492,18 +507,24 @@ async function saveSettings(forceRecheck = false) {
   try {
     settings.key_mappings = serializeKeyMappings();
     await api.updateConfig(settings);
-    await refreshConfig();
-    await refreshStatus();
-    // When channel / download_source / self_update_channel changes, reset state
-    // and re-check. Switching the ChromeGreen source also re-runs the
-    // self-update check so the new channel takes effect right away.
-    if (recheck) {
-      await api.resetUpdate();
-      await refreshStatus();
-      await checkUpdate();
-      await checkSelfUpdate();
-    }
+    // Confirm the save as soon as the write succeeds; refresh the local
+    // mirror afterwards so the toast does not wait on extra round-trips.
     showToast(t("save_success"), "success");
+    try {
+      await refreshConfig();
+      await refreshStatus();
+      // When channel / download_source / self_update_channel changes, reset state
+      // and re-check. Switching the ChromeGreen source also re-runs the
+      // self-update check so the new channel takes effect right away.
+      if (recheck) {
+        await api.resetUpdate();
+        await refreshStatus();
+        await checkUpdate();
+        await checkSelfUpdate();
+      }
+    } catch (e) {
+      // The config write already succeeded; do not replace its success toast.
+    }
   } catch (e) {
     showToast(t("save_failed"), "error");
   }

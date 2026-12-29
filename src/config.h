@@ -40,6 +40,24 @@ class Config {
     return cg_data_root_;
   }
   const std::wstring& GetTranslateKey() const { return translate_key_; }
+  // translate: page translation through our own element.js shim
+  struct TranslateConfig {
+    bool enabled = true;
+    std::wstring provider;         // microsoft | bilibili | mymemory | custom | ai
+    bool fallback = false;         // try other keyless providers on failure
+    std::wstring api_key;          // ai / custom
+    std::wstring ai_url;           // OpenAI-compatible chat completions
+    std::wstring ai_model;
+    std::wstring custom_url;
+    std::wstring custom_method;
+    std::wstring custom_headers;   // newline-separated "Name: value"
+    std::wstring custom_body;      // {text} {from} {to} placeholders
+    std::wstring custom_result_path;
+    bool use_cors_proxy = false;   // route custom / ai requests through a proxy
+    std::wstring cors_proxy_url;   // {url} = encoded target, {rawurl} = raw
+    bool log_text = false;         // include raw selected/translated text in logs
+  };
+  const TranslateConfig& GetTranslateConfig() const { return translate_; }
   const std::wstring& GetBossKey() const { return boss_key_; }
   // Action hotkeys (open new window / batch-open URL group)
   const std::wstring& GetOpenNewWindowHotkey() const { return open_new_window_; }
@@ -209,6 +227,7 @@ class Config {
   std::wstring cg_data_dir_raw_;
   std::optional<std::wstring> cg_data_root_;
   std::wstring translate_key_;
+  TranslateConfig translate_;
   std::wstring boss_key_;
   // Action hotkeys (open new window / batch-open URL group)
   std::wstring open_new_window_;

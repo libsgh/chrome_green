@@ -117,6 +117,8 @@ target("chrome_green")
         "src/appid.cc",
         "src/chrome++.cc",
         "src/config.cc",
+        "src/contextualsearch.cc",
+        "src/contextualtranslate.cc",
         "src/downloader.cc",
         "src/dragdrop.cc",
         "src/green.cc",
