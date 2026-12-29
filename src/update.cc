@@ -25,10 +25,8 @@
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "version.lib")
 
-// Forward declaration: CompareSemver is defined later (near the self-update
-// path) but is also used by the Chrome-update version check in
-// ParseOmahaResponse, which appears earlier in this file.
-static int CompareSemver(const std::string& a, const std::string& b);
+// CompareSemver is declared in update.h; its definition appears later (near
+// the self-update path) but it is also used by ParseOmahaResponse above.
 
 // Global state
 UpdateStateData g_update_state;
@@ -889,7 +887,7 @@ static bool CheckFetchTarget(HINTERNET hSession,
 // 0 if equal. A release build (no suffix) sorts higher than a pre-release with
 // the same numeric components (e.g. "1.0.0" > "1.0.0-beta"). Used to decide
 // whether a published Release is newer than the locally compiled version.
-static int CompareSemver(const std::string& a, const std::string& b) {
+int CompareSemver(const std::string& a, const std::string& b) {
   auto parse = [](const std::string& v, int out[3], std::string& pre) {
     pre.clear();
     size_t i = 0;

@@ -32,7 +32,7 @@
 
 #pragma comment(lib, "ws2_32.lib")
 
-// Per-install config-server socket + port. Reserved early (before PakPatch)
+// Per-install config-server socket + port. Reserved early (before PatchAboutPage)
 // so the UI links and the live server always agree, and held open so no
 // other local service can steal the port out from under us.
 static SOCKET g_listen_socket = INVALID_SOCKET;

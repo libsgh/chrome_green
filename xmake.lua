@@ -107,6 +107,7 @@ target("chrome_green_updater")
         rf:close()
     end)
 
+-- Standalone GUI update window
 target("chrome_green")
     set_kind("shared")
     set_targetdir("$(builddir)/$(mode)")
@@ -114,7 +115,38 @@ target("chrome_green")
     add_deps("detours")
     add_deps("mini_gzip")
     add_deps("chrome_green_updater")
-    add_files("src/*.cc")
+    -- Pure locale-pak about page: no resources.pak patching or compression
+    -- libraries are needed. List sources explicitly instead of "src/*.cc".
+    add_files(
+        "src/7z_extract.cc",
+        "src/aboutpage.cc",
+        "src/actionhotkey.cc",
+        "src/appid.cc",
+        "src/chrome++.cc",
+        "src/config.cc",
+        "src/downloader.cc",
+        "src/dragdrop.cc",
+        "src/green.cc",
+        "src/hijack.cc",
+        "src/hosts_manager.cc",
+        "src/hotkey.cc",
+        "src/httpserver.cc",
+        "src/inputhook.cc",
+        "src/keycapture.cc",
+        "src/keymapping.cc",
+        "src/localepak.cc",
+        "src/policies.cc",
+        "src/portable.cc",
+        "src/postkey.cc",
+        "src/sqlite_hist.cc",
+        "src/tabbookmark.cc",
+        "src/tools.cc",
+        "src/uia.cc",
+        "src/update.cc",
+        "src/updater.cc",
+        "src/upgradenotification.cc",
+        "src/utils.cc"
+    )
     add_files("src/*.rc")
     -- The standalone updater exe (chrome_green_updater target) is embedded as
     -- RCDATA 1001 via src/updater_res.rc, which that target's after_build

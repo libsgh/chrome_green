@@ -106,6 +106,9 @@ void SaveUpdateState();
 // Get a snapshot of the current state (thread-safe)
 UpdateStateData GetUpdateStateSnapshot();
 
+// Compare two semver strings "MAIN.SUB.FIX[-pre]". Returns >0 if a>b.
+int CompareSemver(const std::string& a, const std::string& b);
+
 // Update state (thread-safe, also saves to file)
 void SetUpdateState(UpdateState state);
 void SetUpdateError(const std::string& msg);

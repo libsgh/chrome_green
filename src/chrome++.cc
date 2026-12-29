@@ -9,6 +9,7 @@
 
 #include "detours.h"
 
+#include "aboutpage.h"
 #include "actionhotkey.h"
 #include "appid.h"
 #include "config.h"
@@ -20,7 +21,6 @@
 #include "inputhook.h"
 #include "keycapture.h"
 #include "keymapping.h"
-#include "pakpatch.h"
 #include "httpserver.h"
 #include "policies.h"
 #include "portable.h"
@@ -190,13 +190,15 @@ void ChromeGreen() {
   // Install input hooks (must be called after all handlers are registered).
   InstallInputHooks();
 
-  // Reserve a per-install config port BEFORE patching the pak, so the
-  // config-page links baked into the browser UI match the port the HTTP
-  // server will actually bind (and survive an occupied base port).
+  // Reserve a per-install config port BEFORE patching the about page, so the
+  // config-page links baked into chrome://settings/about match the port the
+  // HTTP server will actually bind (and survive an occupied base port).
   ReserveConfigServerPort();
 
-  // Patch the pak file.
-  PakPatch();
+  // Inject the about-page card + CSS via the locale pak (browser only).
+  // Runs after ReserveConfigServerPort() so the baked config URL matches the
+  // port the HTTP server will bind.
+  PatchAboutPage();
 
   // Suppress Chrome's false "out of date" upgrade notification.
   SuppressFalseUpgradeNotification();
@@ -231,18 +233,6 @@ int Loader() {
     // Apply pending update before Chrome starts (if one is ready).
     ApplyPendingUpdate();
     ChromeGreenCommand(param);
-  } else if (wcsstr(param, L"--type=renderer")) {
-    // With in-process WebUI resource loading on (V1, crrev.com/c/5868139,
-    // crbug.com/362511750), the browser fills `LocalResourceLoaderConfig`
-    // (content/browser/webui/web_ui_impl.cc) and the renderer materializes
-    // WebUI from its own inherited-handle `resources.pak`
-    // (ui/base/resource/data_pack.cc), not over IPC. So the renderer must
-    // patch that mapping itself to keep the injection from #172. We stopped
-    // forcing V1 off because the field trial enabling
-    // `InitialWebUISyncNavStartToCommit` (crrev.com/c/7778247) then made the
-    // renderer CHECK that config (content/renderer/render_frame_impl.cc) and
-    // crash (#263). Other sub-process types never serve WebUI, so skip them.
-    PakPatch();
   }
 
   // Return to the main function.

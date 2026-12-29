@@ -6,7 +6,7 @@
 #include <thread>
 
 // Reserve a free per-install port for the config HTTP server.
-// MUST be called BEFORE PakPatch() so the config-page links baked into the
+// MUST be called BEFORE PatchAboutPage() so the config-page links baked into the
 // browser UI use the exact port the server binds. Picks the per-install base
 // port (GetConfigPort, derived from the install dir) and, if already occupied
 // by another local service, scans upward for a free port, binding it

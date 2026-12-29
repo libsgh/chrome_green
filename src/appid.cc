@@ -1019,13 +1019,13 @@ int GetConfigPort() {
   // Without this, every portable Chrome would bind (and point its UI links
   // at) the same hardcoded port 8090. Two installs then collide: the first to
   // start owns the server, and the second's config page — whose URL is baked
-  // into the browser UI by pakpatch — actually talks to the FIRST install's
+  // into the browser UI by aboutpage — actually talks to the FIRST install's
   // server. That routes one instance's update/apply actions to another
   // instance, exactly the "I updated chrome #2 but chrome #1's window popped
   // up and #2 never finished" bug. Deriving the port from the install path
   // keeps each installation isolated to its own port.
   //
-  // The same value must be produced by pakpatch (at DLL load, to bake the
+  // The same value must be produced by aboutpage (at DLL load, to bake the
   // correct link) and by the HTTP server (when it binds), which is guaranteed
   // because both run in the same process and use the same install directory.
   std::wstring dir = GetSelfDllDir();
