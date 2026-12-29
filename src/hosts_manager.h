@@ -82,9 +82,6 @@ bool SetSubscriptionEnabled(int index, bool enabled);
 bool UpdateSubscription(int index, const std::wstring& name,
                         const std::wstring& url, std::wstring& error);
 
-// Set the global refresh interval in hours (0 = manual). Writes ini.
-void SetRefreshInterval(int hours);
-
 // Export the effective (enabled) rules as a hosts-format file. `path_utf8` is
 // an absolute UTF-8 path; when empty, uses
 // <AppDir>\..\Data\resolver_export\hosts.<timestamp>.txt.

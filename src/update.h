@@ -152,12 +152,7 @@ bool DownloadSelfUpdate(const std::string& url,
                         SelfUpdateChannel self_channel =
                             SelfUpdateChannel::kGitHub);
 
-// Save/load self-update state
-void SaveSelfUpdateState();
-void LoadSelfUpdateState();
-
 // Get channel name as string
-const wchar_t* ChannelToString(UpdateChannel channel);
 const char* ChannelToStringA(UpdateChannel channel);
 
 // Get arch name as string

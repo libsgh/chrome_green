@@ -55,9 +55,6 @@ std::vector<std::string> StringSplit(std::string_view str,
                                      const char delim,
                                      std::string_view enclosure = "");
 
-// HTML compression functions
-void compression_html(std::string& html);
-
 bool ReplaceStringInPlace(std::string& subject,
                           std::string_view search,
                           std::string_view replace);
@@ -70,10 +67,6 @@ std::wstring QuoteSpaceIfNeeded(const std::wstring& str);
 
 std::wstring JoinArgsString(const std::vector<std::wstring>& lines,
                             std::wstring_view delimiter);
-
-// Memory and module search functions
-std::span<uint8_t> SearchMemory(std::span<uint8_t> src,
-                                std::span<const uint8_t> sub);
 
 // Parse the INI file
 std::wstring GetIniString(std::wstring_view section,
@@ -137,18 +130,8 @@ inline void DebugLog(std::wstring_view, auto&&...) {}
 // Window and message processing functions
 HWND GetTopWnd(HWND hwnd);
 void ExecuteCommand(int id, HWND hwnd = 0);
-// Type a UTF-16 string as if typed on the keyboard (Unicode input events),
-// used to fill the omnibox with a URL before pressing Enter.
-void SendString(const std::wstring& str);
-void LaunchCommands(const std::wstring& get_commands);
 void LaunchCommands(const std::wstring& get_commands, DWORD wait_ms = 0);
 [[nodiscard]] bool IsChromeWindow(HWND hwnd);
-// Post WM_CLOSE to every visible top-level browser window of THIS install —
-// the same path Chrome itself uses for a user exit (CloseAllBrowsers), so
-// Chrome runs beforeunload / session save and writes exit_type=Normal.
-// Returns the number of windows signalled.
-int RequestBrowserShutdown();
-
 // Returns the Chrome root window under `pt`, or nullptr when the window
 // there is not part of Chrome.
 [[nodiscard]] HWND GetChromeRootWindowAt(POINT pt);

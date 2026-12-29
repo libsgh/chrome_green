@@ -129,35 +129,6 @@ std::vector<std::string> StringSplit(std::string_view str,
   return result;
 }
 
-// Compression html.
-std::string& ltrim(std::string& s) {
-  auto it = std::ranges::find_if_not(
-      s, [](unsigned char c) { return std::isspace(c); });
-  s.erase(s.begin(), it);
-  return s;
-}
-
-std::string& rtrim(std::string& s) {
-  auto reversed_view = s | std::views::reverse;
-  auto it = std::ranges::find_if_not(
-      reversed_view, [](unsigned char c) { return std::isspace(c); });
-  s.erase(it.base(), s.end());
-  return s;
-}
-
-std::string& trim(std::string& s) {
-  return ltrim(rtrim(s));
-}
-
-void compression_html(std::string& html) {
-  auto lines = StringSplit(html, '\n');
-  html.clear();
-  for (auto& line : lines) {
-    html += "\n";
-    html += trim(line);
-  }
-}
-
 bool ReplaceStringInPlace(std::string& subject,
                           std::string_view search,
                           std::string_view replace) {
@@ -215,20 +186,6 @@ std::wstring JoinArgsString(const std::vector<std::wstring>& lines,
   }
   return lines | std::views::transform(QuoteSpaceIfNeeded) |
          std::views::join_with(delimiter) | std::ranges::to<std::wstring>();
-}
-
-// Search memory.
-std::span<uint8_t> SearchMemory(std::span<uint8_t> src,
-                                std::span<const uint8_t> sub) {
-  if (src.empty() || sub.empty() || src.size() < sub.size()) {
-    return {};
-  }
-  auto it = std::search(src.begin(), src.end(),
-                        std::boyer_moore_searcher(sub.begin(), sub.end()));
-  if (it != src.end()) {
-    return src.subspan(std::distance(src.begin(), it));
-  }
-  return {};
 }
 
 std::wstring GetIniString(std::wstring_view section,
@@ -305,27 +262,6 @@ void ExecuteCommand(int id, HWND hwnd) {
   ::PostMessageW(hwnd, WM_SYSCOMMAND, id, 0);
 }
 
-void SendString(const std::wstring& str) {
-  if (str.empty()) {
-    return;
-  }
-  std::vector<INPUT> inputs;
-  inputs.reserve(str.size() * 2);
-  for (wchar_t ch : str) {
-    INPUT down = {};
-    down.type = INPUT_KEYBOARD;
-    down.ki.wScan = ch;
-    down.ki.dwFlags = KEYEVENTF_UNICODE;
-    down.ki.dwExtraInfo = GetMagicCode();
-    inputs.push_back(down);
-    INPUT up = down;
-    up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-    inputs.push_back(up);
-  }
-  ::SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
-}
-
-void LaunchCommands(const std::wstring& get_commands) {
 void LaunchCommands(const std::wstring& get_commands, DWORD wait_ms) {
   auto commands = StringSplit(
       get_commands,
@@ -396,62 +332,6 @@ void LaunchCommands(const std::wstring& get_commands, DWORD wait_ms) {
   return class_name_view.starts_with(target_prefix);
 }
 
-namespace {
-
-struct ShutdownScan {
-  int count = 0;
-};
-
-BOOL CALLBACK RequestShutdownEnumProc(HWND hwnd, LPARAM param) {
-  auto* scan = reinterpret_cast<ShutdownScan*>(param);
-  if (::GetParent(hwnd) != nullptr) {
-    return TRUE;  // skip owned/child windows
-  }
-  if (!::IsWindowVisible(hwnd)) {
-    return TRUE;
-  }
-  std::array<wchar_t, 64> class_name{};
-  const int len = ::GetClassNameW(hwnd, class_name.data(),
-                                  static_cast<int>(class_name.size()));
-  if (len == 0) {
-    return TRUE;
-  }
-  if (std::wstring_view(class_name.data(), static_cast<size_t>(len)) !=
-      L"Chrome_WidgetWin_1") {
-    return TRUE;  // browser frames only
-  }
-  DWORD pid = 0;
-  ::GetWindowThreadProcessId(hwnd, &pid);
-  if (pid == 0) {
-    return TRUE;
-  }
-  std::wstring exe;
-  HANDLE process =
-      ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-  if (process != nullptr) {
-    wchar_t path[MAX_PATH];
-    DWORD size = MAX_PATH;
-    if (::QueryFullProcessImageNameW(process, 0, path, &size)) {
-      exe.assign(path, size);
-    }
-    ::CloseHandle(process);
-  }
-  // Scope to this install so other Chromes are never touched.
-  const std::wstring want = GetAppDir() + L"\\chrome.exe";
-  if (exe.empty() || ::lstrcmpiW(exe.c_str(), want.c_str()) != 0) {
-    return TRUE;
-  }
-  ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
-  ++scan->count;
-  return TRUE;
-}
-
-}  // namespace
-
-int RequestBrowserShutdown() {
-  ShutdownScan scan;
-  ::EnumWindows(RequestShutdownEnumProc, reinterpret_cast<LPARAM>(&scan));
-  return scan.count;
 HWND GetChromeRootWindowAt(POINT pt) {
   const HWND hwnd = ::WindowFromPoint(pt);
   const HWND root = hwnd ? ::GetAncestor(hwnd, GA_ROOT) : nullptr;

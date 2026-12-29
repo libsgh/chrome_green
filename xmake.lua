@@ -54,12 +54,6 @@ target("detours")
     end
     add_cxflags("-Wno-unknown-pragmas", "-Wno-reorder-ctor", "-Wno-unused-local-typedef", {tools = "clang_cl", force = true})
 
-target("mini_gzip")
-    set_kind("static")
-    add_includedirs("mini_gzip", {public = true})
-    add_files("mini_gzip/miniz.c", "mini_gzip/mini_gzip.c")
-    add_cxflags("/wd5287", "/wd4267", {tools = "cl"}) 
-
 -- Standalone GUI update window (replaces swap.bat). No CRT: tiny (~20-40 KB),
 -- embedded as RCDATA 1001 into version.dll. This target's after_build writes
 -- src/updater_res.rc pointing at this freshly linked exe (file-path RCDATA).
@@ -113,7 +107,6 @@ target("chrome_green")
     set_targetdir("$(builddir)/$(mode)")
     set_basename("version")
     add_deps("detours")
-    add_deps("mini_gzip")
     add_deps("chrome_green_updater")
     -- Pure locale-pak about page: no resources.pak patching or compression
     -- libraries are needed. List sources explicitly instead of "src/*.cc".

@@ -27,7 +27,4 @@ void StartHttpServer();
 // Stop the HTTP server.
 void StopHttpServer();
 
-// Check if the server is running.
-bool IsHttpServerRunning();
-
 #endif  // CHROME_GREEN_SRC_HTTPSERVER_H_

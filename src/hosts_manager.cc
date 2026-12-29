@@ -642,14 +642,6 @@ bool UpdateSubscription(int index, const std::wstring& name,
   return true;
 }
 
-void SetRefreshInterval(int hours) {
-  if (hours < 0) hours = 0;
-  WritePrivateProfileStringW(L"resolver_rules", L"refresh_interval",
-                              std::to_wstring(hours).c_str(),
-                              GetIniPath().c_str());
-  Config::Instance().ReloadConfig();
-}
-
 bool ExportRules(const std::string& path_utf8, std::wstring& error) {
   std::vector<ResolvedRule> rules = GetEffectiveRules();
   if (rules.empty()) {

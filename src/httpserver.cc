@@ -1513,7 +1513,3 @@ void StopHttpServer() {
     server_thread_.join();
   }
 }
-
-bool IsHttpServerRunning() {
-  return server_running_.load();
-}

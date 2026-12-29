@@ -226,16 +226,6 @@ std::string GetApParameter(UpdateChannel channel, UpdateArch arch) {
   return ap;
 }
 
-const wchar_t* ChannelToString(UpdateChannel channel) {
-  switch (channel) {
-    case UpdateChannel::kStable: return L"stable";
-    case UpdateChannel::kBeta:   return L"beta";
-    case UpdateChannel::kDev:    return L"dev";
-    case UpdateChannel::kCanary: return L"canary";
-  }
-  return L"stable";
-}
-
 const char* ChannelToStringA(UpdateChannel channel) {
   switch (channel) {
     case UpdateChannel::kStable: return "stable";
