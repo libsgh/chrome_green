@@ -1,4 +1,7 @@
 name: Build And Release
+# Top-level `name` is static; `run-name` supports expressions and becomes the
+# title shown for each run ("Release v2.1.3" or "Build v2.1.3" for debug).
+run-name: ${{ github.event.inputs.build_mode == 'debug' && 'Build' || 'Release' }} v${{ github.event.inputs.version }}
 
 # Manual build workflow: dispatch with a version -> build all arches -> package.
 # build_mode=release: also publish a GitHub Release (ChromeGreen_v*.zip); release
