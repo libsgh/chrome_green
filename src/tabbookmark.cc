@@ -521,7 +521,6 @@ bool HandleBookmark(const MOUSEHOOKSTRUCT* pmouse) {
 bool TabBookmarkMouseHandler(WPARAM wParam, LPARAM lParam) {
   PMOUSEHOOKSTRUCT pmouse = reinterpret_cast<PMOUSEHOOKSTRUCT>(lParam);
 
-  static bool wheel_tab_ing_with_rbutton = false;
   // Set when a tab-closing handler succeeds. While active, subsequent messages
   // in the same click sequence are swallowed to prevent Windows' consecutive
   // DBLCLK messages from closing extra tabs or crashing vertical tabs.

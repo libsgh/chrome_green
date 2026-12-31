@@ -143,6 +143,10 @@ target("chrome_green")
         "src/utils.cc"
     )
     add_files("src/*.rc")
+    -- Warn when a function-local static masks a namespace-scope flag. The 2.1.3
+    -- right-button wheel menu regression came from exactly that and compiled
+    -- cleanly, so keep this on for future upstream syncs.
+    add_cxxflags("-Wshadow", {tools = "clang_cl", force = true})
     -- The standalone updater exe (chrome_green_updater target) is embedded as
     -- RCDATA 1001 via src/updater_res.rc, which that target's after_build
     -- regenerates to point at the freshly linked exe.
