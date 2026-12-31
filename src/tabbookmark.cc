@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <optional>
+#include <string_view>
 
 #include "config.h"
 #include "dragdrop.h"
@@ -318,6 +319,54 @@ void HandleBookmarkBarAutoHide(const MOUSEHOOKSTRUCT* pmouse) {
   bookmark_bar_zone_root = inside ? root : nullptr;
 }
 
+// A popup menu (or dropdown/bubble) keeps the context from when it opened.
+// Switching tabs underneath it would leave a stale menu over another tab, so
+// suppress wheel tab switching until the popup is dismissed.
+struct MenuPopupScan {
+  DWORD pid = 0;
+  HWND root = nullptr;
+  bool found = false;
+};
+
+BOOL CALLBACK EnumMenuPopupProc(HWND hwnd, LPARAM lParam) {
+  auto* scan = reinterpret_cast<MenuPopupScan*>(lParam);
+  if (scan->found || !::IsWindowVisible(hwnd)) return TRUE;
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(hwnd, &pid);
+  if (pid != scan->pid) return TRUE;
+  if ((::GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP) == 0) return TRUE;
+  wchar_t name[64];
+  const int len = ::GetClassNameW(hwnd, name, sizeof(name) / sizeof(name[0]));
+  if (len == 0) return TRUE;
+  const std::wstring_view class_name(name, static_cast<std::size_t>(len));
+  if (class_name != L"#32768" &&
+      !class_name.starts_with(L"Chrome_WidgetWin_")) {
+    return TRUE;
+  }
+  bool owned_by_root = false;
+  for (HWND owner = ::GetWindow(hwnd, GW_OWNER); owner;
+       owner = ::GetWindow(owner, GW_OWNER)) {
+    if (owner == scan->root) {
+      owned_by_root = true;
+      break;
+    }
+  }
+  // Views popups are not always created with an owner window; the active popup
+  // is still a menu/dropdown whose context must be preserved.
+  if (owned_by_root || hwnd == ::GetForegroundWindow()) {
+    scan->found = true;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+bool HasOpenMenuPopup(HWND root) {
+  if (!root) return false;
+  MenuPopupScan scan{::GetCurrentProcessId(), root, false};
+  ::EnumWindows(EnumMenuPopupProc, reinterpret_cast<LPARAM>(&scan));
+  return scan.found;
+}
+
 // Use the mouse wheel to switch tabs
 bool HandleMouseWheel(LPARAM lParam, const MOUSEHOOKSTRUCT* pmouse) {
   if (!config.IsWheelTab() && !config.IsWheelTabWhenPressRightButton()) {
@@ -328,6 +377,9 @@ bool HandleMouseWheel(LPARAM lParam, const MOUSEHOOKSTRUCT* pmouse) {
   const int delta = GET_WHEEL_DELTA_WPARAM(pwheel->mouseData);
 
   auto switch_tabs = [&](HWND hwnd) {
+    // Check before TakeWheelNotches so accumulated deltas cannot fire a burst
+    // of switches once the popup closes.
+    if (HasOpenMenuPopup(hwnd)) return false;
     const int notches = TakeWheelNotches(delta);
     for (int i = 0; i < std::abs(notches); ++i) {
       ExecuteCommand(
